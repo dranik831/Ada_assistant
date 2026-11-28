@@ -148,6 +148,8 @@ class Bridge:
     async def request(self, action, payload):
         async with self.lock:
             await self._connect()
+            if action == "mine_below" and "mine_below" not in self.features:
+                return {"message": "Копание под собой требует AIplayer 0.3.0."}
             if action == "inventory_state":
                 if "inventory" not in self.features:
                     return await self._state()

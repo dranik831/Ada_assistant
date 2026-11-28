@@ -107,9 +107,11 @@ def setup(ctx):
     async def move(x, y, z):
         return await run("move_to", **_point(dict(x=x, y=y, z=z)))
 
-    async def mine(block_id, count=1, radius=16):
+    async def mine(block_id, count=1, radius=16, bare_hand=False):
+        if type(bare_hand) is not bool:
+            raise ValueError("bare_hand должен быть true или false.")
         return await run("mine_block", block_id=_block(block_id), count=_integer(count, 1, 64),
-                         radius=_integer(radius, 1, 16))
+                         radius=_integer(radius, 1, 16), bare_hand=bare_hand)
 
     async def build(block_id, start, end):
         start, end = _point(start), _point(end)
@@ -136,6 +138,11 @@ def setup(ctx):
             await chat.stop_plan()
         return await run("cancel_task")
 
+    async def dig(count=2, bare_hand=True):
+        if type(bare_hand) is not bool:
+            raise ValueError("bare_hand должен быть true или false.")
+        return await run("mine_below", count=_integer(count, 1, 2), bare_hand=bare_hand)
+
     faces = ["UP", "DOWN", "NORTH", "SOUTH", "EAST", "WEST"]
     hands = ["MAIN_HAND", "OFF_HAND"]
     click_types = ["PICKUP", "QUICK_MOVE"]
@@ -153,7 +160,11 @@ def setup(ctx):
                       "Если цель не ясна, уточни её у владельца.", {"text": {"type": "string"}}, ["text"])
     ctx.register_tool("aiplayer_move", move, "Дойти до координат в текущем измерении.", POSITION, POSITION)
     ctx.register_tool("aiplayer_mine", mine, "Добыть до count ближайших блоков в радиусе radius. Проверь добычу в инвентаре.",
-                      {"block_id": BLOCK, "count": INTEGER, "radius": INTEGER}, ["block_id"])
+                      {"block_id": BLOCK, "count": INTEGER, "radius": INTEGER, "bare_hand": {"type": "boolean"}}, ["block_id"])
+    ctx.register_tool("aiplayer_dig_below", dig,
+                      "Безопасно прокопать вниз прямо под Адой. По умолчанию два блока рукой. "
+                      "Мод освободит руку, запретит глубокую яму и остановится перед жидкостью или отсутствием опоры.",
+                      {"count": INTEGER, "bare_hand": {"type": "boolean"}}, [])
     ctx.register_tool("aiplayer_build", build, "Заполнить прямоугольный участок между start и end включительно блоками из инвентаря. "
                       "Для одного блока передай одинаковые точки. Проверь размер и материалы до вызова.",
                       {"block_id": BLOCK, "start": POINT, "end": POINT}, ["block_id", "start", "end"])
@@ -166,7 +177,7 @@ def setup(ctx):
     ctx.register_tool("aiplayer_close_menu", close_menu, "Запросить закрытие текущего игрового меню.")
     ctx.register_tool("aiplayer_cancel", cancel, "Остановить текущую игровую задачу и дождаться ответа мода.")
     chat = GameChat(ctx, bridge, local, game_request, {
-        "move": move, "mine": mine, "build": build, "interact": interact,
+        "move": move, "mine": mine, "dig": dig, "build": build, "interact": interact,
     }, state)
     if os.getenv("AIPLAYER_GAME_CHAT", "true").strip().lower() in {"true", "1", "yes", "on"}:
         ctx.register_hook(HOOK_STARTUP, chat.start)

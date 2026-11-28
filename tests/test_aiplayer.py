@@ -17,20 +17,30 @@ import module_system
 from modules import aiplayer
 from modules.aiplayer import bridge
 from modules.aiplayer.chat import GameChat
-from modules.aiplayer.local import LocalModel
 
 
 async def check_game_chat():
     player = "12345678-1234-4234-8234-123456789abc"
     game_bridge = SimpleNamespace(request=AsyncMock(side_effect=[{"status": "started"}, {"status": "cancelled"}]),
-                                  reply=AsyncMock())
-    chat = GameChat(None, game_bridge, LocalModel("qwen3-vl:2b"), ContextVar("test_game"), {}, None)
-    await chat.handle({"text": "Иди за мной!", "player_uuid": player})
+                                  reply=AsyncMock(), features=["public_chat"])
+    local = SimpleNamespace(chat_decision=AsyncMock(side_effect=[
+        {"intent": "follow"}, {"intent": "stop"}, {"intent": "ignore"},
+        {"intent": "reply", "reply": "Привет!"}, {"intent": "follow"},
+    ]))
+    chat = GameChat(None, game_bridge, local, ContextVar("test_game"), {}, None)
+    await chat.handle({"text": "Иди за мной!", "player_uuid": player, "can_control": True})
     game_bridge.request.assert_awaited_once_with("follow_player", {"player_uuid": player})
     game_bridge.reply.assert_awaited_once_with(player, "Иду за тобой.")
-    await chat.handle({"text": "Стой", "player_uuid": player})
+    await chat.handle({"text": "Стой", "player_uuid": player, "can_control": True})
     game_bridge.request.assert_awaited_with("cancel_task", {})
     await chat.handle({"text": "Кто-нибудь видел мой дом?", "player_uuid": player})
+    game_bridge.reply.assert_awaited_with(player, "Остановилась.")
+    guest = "12345678-1234-4234-8234-123456789abd"
+    await chat.handle({"text": "Ада, привет", "player_uuid": guest})
+    game_bridge.reply.assert_awaited_with(guest, "Привет!")
+    assert local.chat_decision.await_args.args[1] == []
+    await chat.handle({"text": "Иди за мной", "player_uuid": guest})
+    game_bridge.reply.assert_awaited_with(guest, "Управлять моим персонажем может оператор.")
     assert game_bridge.request.await_count == 2
 
 
@@ -64,7 +74,7 @@ async def check_protocol():
     async def endpoint(request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
-        await ws.send_json({"event": "connected", "protocol": "1.0"})
+        await ws.send_json({"event": "connected", "protocol": "1.0", "features": ["mine_below"]})
         async for message in ws:
             command = message.json()
             commands.append(command)
@@ -89,7 +99,7 @@ async def check_protocol():
                 await ws.send_json({**menu, "slots": [{"slot_index": 4, "count": 0}]})
             elif action == "cancel_task":
                 await ws.send_json({**result, "status": "cancelled"})
-            elif action in {"mine_block", "build_line"}:
+            elif action in {"mine_block", "mine_below", "build_line"}:
                 await ws.send_json(result)
         return ws
 
@@ -119,8 +129,11 @@ async def check_protocol():
                 await asyncio.wait_for(move_completed.wait(), 1)
                 assert json.loads(await tools["aiplayer_state"]())["position"]["y"] == 60
                 assert json.loads(await tools["aiplayer_task"]())["status"] == "completed"
-                assert json.loads(await tools["aiplayer_mine"]("minecraft:oak_log", 2, 8))["status"] == "completed"
-                assert commands[-1]["block_id"] == "minecraft:oak_log" and commands[-1]["count"] == 2
+                assert json.loads(await tools["aiplayer_mine"]("minecraft:dirt", 2, 8, bare_hand=True))["status"] == "completed"
+                assert commands[-1]["block_id"] == "minecraft:dirt" and commands[-1]["count"] == 2
+                assert commands[-1]["bare_hand"] is True
+                assert json.loads(await tools["aiplayer_dig_below"]())["status"] == "completed"
+                assert commands[-1]["type"] == "mine_below" and commands[-1]["count"] == 2 and commands[-1]["bare_hand"] is True
                 start, end = dict(x=3, y=60, z=2), dict(x=4, y=60, z=2)
                 assert json.loads(await tools["aiplayer_build"]("minecraft:oak_planks", start, end))["status"] == "completed"
                 assert commands[-1]["from"] == start and commands[-1]["to"] == end
