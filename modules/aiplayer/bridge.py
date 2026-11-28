@@ -150,6 +150,9 @@ class Bridge:
             await self._connect()
             if action == "mine_below" and "mine_below" not in self.features:
                 return {"message": "Копание под собой требует AIplayer 0.3.0."}
+            feature = {"put_away_hand": "inventory_hand", "drop_item": "drop_item"}.get(action)
+            if feature and feature not in self.features:
+                return {"status": "failed", "message": "Эта операция требует AIplayer 0.4.0."}
             if action == "inventory_state":
                 if "inventory" not in self.features:
                     return await self._state()

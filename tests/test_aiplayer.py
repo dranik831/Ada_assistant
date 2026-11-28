@@ -74,7 +74,7 @@ async def check_protocol():
     async def endpoint(request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
-        await ws.send_json({"event": "connected", "protocol": "1.0", "features": ["mine_below"]})
+        await ws.send_json({"event": "connected", "protocol": "1.0", "features": ["mine_below", "inventory_hand", "drop_item"]})
         async for message in ws:
             command = message.json()
             commands.append(command)
@@ -101,6 +101,10 @@ async def check_protocol():
                 await ws.send_json({**result, "status": "cancelled"})
             elif action in {"mine_block", "mine_below", "build_line"}:
                 await ws.send_json(result)
+            elif action == "put_away_hand":
+                await ws.send_json(result)
+            elif action == "drop_item":
+                await ws.send_json({**result, "status": "completed" if command["count"] <= 3 else "failed"})
         return ws
 
     app = web.Application()
@@ -134,6 +138,14 @@ async def check_protocol():
                 assert commands[-1]["bare_hand"] is True
                 assert json.loads(await tools["aiplayer_dig_below"]())["status"] == "completed"
                 assert commands[-1]["type"] == "mine_below" and commands[-1]["count"] == 2 and commands[-1]["bare_hand"] is True
+                assert json.loads(await tools["aiplayer_put_away"]())["status"] == "completed"
+                assert commands[-1]["type"] == "put_away_hand" and commands[-1]["hand"] == "MAIN_HAND"
+                assert json.loads(await tools["aiplayer_put_away"]("OFF_HAND"))["status"] == "completed"
+                assert commands[-1]["hand"] == "OFF_HAND"
+                assert json.loads(await tools["aiplayer_drop"](4, "dirt", 2))["status"] == "completed"
+                assert commands[-1]["type"] == "drop_item"
+                assert (commands[-1]["slot"], commands[-1]["item_id"], commands[-1]["count"]) == (4, "minecraft:dirt", 2)
+                assert json.loads(await tools["aiplayer_drop"](4, "dirt", 4))["status"] == "failed"
                 start, end = dict(x=3, y=60, z=2), dict(x=4, y=60, z=2)
                 assert json.loads(await tools["aiplayer_build"]("minecraft:oak_planks", start, end))["status"] == "completed"
                 assert commands[-1]["from"] == start and commands[-1]["to"] == end

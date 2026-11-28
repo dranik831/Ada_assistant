@@ -143,6 +143,20 @@ def setup(ctx):
             raise ValueError("bare_hand должен быть true или false.")
         return await run("mine_below", count=_integer(count, 1, 2), bare_hand=bare_hand)
 
+    async def put_away(hand="MAIN_HAND"):
+        if hand not in hands:
+            raise ValueError("Укажи MAIN_HAND или OFF_HAND.")
+        return await run("put_away_hand", hand=hand)
+
+    async def drop(slot, item_id, count):
+        slot = _integer(slot, 0, 40)
+        if 36 <= slot < 40:
+            raise ValueError("Нельзя выбрасывать предметы из слота брони.")
+        item_id = _block(item_id)
+        if ":" not in item_id:
+            item_id = "minecraft:" + item_id
+        return await run("drop_item", slot=slot, item_id=item_id, count=_integer(count, 1, 64))
+
     faces = ["UP", "DOWN", "NORTH", "SOUTH", "EAST", "WEST"]
     hands = ["MAIN_HAND", "OFF_HAND"]
     click_types = ["PICKUP", "QUICK_MOVE"]
@@ -175,9 +189,17 @@ def setup(ctx):
                       {"container_id": INTEGER, "slot_index": INTEGER, "button": INTEGER,
                        "click_type": {"type": "string", "enum": click_types}}, ["container_id", "slot_index"])
     ctx.register_tool("aiplayer_close_menu", close_menu, "Запросить закрытие текущего игрового меню.")
+    ctx.register_tool("aiplayer_put_away", put_away,
+                      "Убрать предмет из указанной руки в свободный слот. По умолчанию основная рука. Предмет не выбрасывается.",
+                      {"hand": {"type": "string", "enum": hands}})
+    ctx.register_tool("aiplayer_drop", drop,
+                      "Только по прямой просьбе выбросить предмет: укажи слот, ID предмета из свежего инвентаря и точное количество. "
+                      "Если количество не названо, выбрось одну штуку; целый стак только по явной просьбе.",
+                      {"slot": INTEGER, "item_id": BLOCK, "count": INTEGER}, ["slot", "item_id", "count"])
     ctx.register_tool("aiplayer_cancel", cancel, "Остановить текущую игровую задачу и дождаться ответа мода.")
     chat = GameChat(ctx, bridge, local, game_request, {
         "move": move, "mine": mine, "dig": dig, "build": build, "interact": interact,
+        "put_away": put_away, "drop": drop,
     }, state)
     if os.getenv("AIPLAYER_GAME_CHAT", "true").strip().lower() in {"true", "1", "yes", "on"}:
         ctx.register_hook(HOOK_STARTUP, chat.start)
