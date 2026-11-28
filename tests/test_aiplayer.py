@@ -3,9 +3,10 @@
 import asyncio
 import json
 import sys
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -15,6 +16,43 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import module_system
 from modules import aiplayer
 from modules.aiplayer import bridge
+from modules.aiplayer.chat import GameChat
+from modules.aiplayer.local import LocalModel
+
+
+async def check_game_chat():
+    player = "12345678-1234-4234-8234-123456789abc"
+    game_bridge = SimpleNamespace(request=AsyncMock(side_effect=[{"status": "started"}, {"status": "cancelled"}]),
+                                  reply=AsyncMock())
+    chat = GameChat(None, game_bridge, LocalModel("qwen3-vl:2b"), ContextVar("test_game"), {}, None)
+    await chat.handle({"text": "Иди за мной!", "player_uuid": player})
+    game_bridge.request.assert_awaited_once_with("follow_player", {"player_uuid": player})
+    game_bridge.reply.assert_awaited_once_with(player, "Иду за тобой.")
+    await chat.handle({"text": "Стой", "player_uuid": player})
+    game_bridge.request.assert_awaited_with("cancel_task", {})
+    await chat.handle({"text": "Кто-нибудь видел мой дом?", "player_uuid": player})
+    assert game_bridge.request.await_count == 2
+
+
+async def check_plan_waits_for_result():
+    args = {"x": 2, "y": 60, "z": 2}
+    planner = AsyncMock(side_effect=[
+        SimpleNamespace(content=json.dumps({"action": "move", "args": args})),
+        SimpleNamespace(content=json.dumps({"action": "done", "reply": "Arrived"})),
+    ])
+    game_bridge = SimpleNamespace(wait_for_task=AsyncMock(return_value={"status": "completed"}))
+    local = SimpleNamespace(execute_step=AsyncMock(return_value={"status": "unconfirmed", "request_id": "move-1"}))
+    state = AsyncMock(side_effect=['{"position":{"x":0}}', '{"position":{"x":2}}'])
+    ctx = SimpleNamespace(service=lambda name: SimpleNamespace(agent=SimpleNamespace(_completion=planner)))
+    game_request = ContextVar("test_plan", default=False)
+    chat = GameChat(ctx, game_bridge, local, game_request, {"move": AsyncMock()}, state)
+    assert await chat.plan("Move to x=2") == "Arrived"
+    game_bridge.wait_for_task.assert_awaited_once_with("move-1")
+    assert local.execute_step.await_count == 1 and state.await_count == 2
+    payload = json.loads(planner.await_args.kwargs["messages"][-1]["content"])
+    assert payload["state"]["position"]["x"] == 2
+    assert payload["completed_steps"][0]["args"] == args
+    assert not game_request.get()
 
 
 async def check_protocol():
@@ -59,7 +97,7 @@ async def check_protocol():
     app.router.add_get("/", endpoint)
     async with TestServer(app) as server:
         allowed = False
-        registry = module_system.ModuleRegistry({"tools": SimpleNamespace(is_direct_owner_request=lambda: allowed)})
+        registry = module_system.ModuleRegistry({"tools": SimpleNamespace(aiplayer_allowed=lambda: allowed)})
         registry.modules["aiplayer"] = module_system.ModuleInfo(name="aiplayer", enabled=True)
         with patch.dict("os.environ", {"AIPLAYER_PORT": str(server.port)}), patch.object(bridge, "REPLY_TIMEOUT", 0.15):
             aiplayer.setup(module_system.ModuleContext(registry, "aiplayer"))
@@ -99,4 +137,6 @@ async def check_protocol():
 
 if __name__ == "__main__":
     asyncio.run(check_protocol())
+    asyncio.run(check_game_chat())
+    asyncio.run(check_plan_waits_for_result())
     print("AIplayer protocol checks passed")

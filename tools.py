@@ -23,6 +23,7 @@ class AgentTools:
         self._chat_context: ContextVar[int] = ContextVar("ada_chat_context", default=0)
         self._memory_write_context: ContextVar[bool] = ContextVar("ada_memory_write_context", default=False)
         self._direct_owner_context: ContextVar[bool] = ContextVar("ada_direct_owner_context", default=False)
+        self._local_owner_context: ContextVar[bool] = ContextVar("ada_local_owner_context", default=False)
         self._calendar_lock = asyncio.Lock()
 
 
@@ -30,12 +31,13 @@ class AgentTools:
         self._admin_context.set(bool(is_admin))
 
     def set_request_context(self, actor_id: int, chat_id: int, is_admin: bool, allow_memory_write: bool = False,
-                            allow_browser: bool = False):
+                            allow_browser: bool = False, *, local_request: bool = False):
         self._actor_context.set(actor_id)
         self._chat_context.set(chat_id)
         self._admin_context.set(bool(is_admin))
         self._memory_write_context.set(bool(allow_memory_write))
         self._direct_owner_context.set(bool(allow_browser and is_admin and actor_id == chat_id and chat_id > 0))
+        self._local_owner_context.set(bool(local_request and is_admin and actor_id == chat_id and chat_id > 0))
 
     def browser_allowed(self) -> bool:
         return self.is_direct_owner_request()
@@ -43,6 +45,9 @@ class AgentTools:
     def is_direct_owner_request(self) -> bool:
         """A live, non-forwarded request in the owner's Telegram private chat."""
         return self._direct_owner_context.get()
+
+    def aiplayer_allowed(self) -> bool:
+        return self.is_direct_owner_request() or self._local_owner_context.get()
 
     def _is_admin(self) -> bool:
 

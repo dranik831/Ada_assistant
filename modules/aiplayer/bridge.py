@@ -19,7 +19,11 @@ class Bridge:
         self.pending = None
         self.cancel_id = None
         self.status = None
+        self.status_changed = asyncio.Event()
         self.menu = None
+        self.chat = asyncio.Queue(maxsize=8)
+        self.telemetry = None
+        self.features = []
 
     async def close(self):
         if self.reader:
@@ -34,6 +38,9 @@ class Bridge:
             return
         await self.close()
         self.menu = None
+        self.telemetry = None
+        while not self.chat.empty():
+            self.chat.get_nowait()
         self.events = asyncio.Queue(maxsize=128)
         self.session = aiohttp.ClientSession()
         try:
@@ -42,6 +49,7 @@ class Bridge:
                 hello = await self.socket.receive_json()
                 if not isinstance(hello, dict) or hello.get("event") != "connected" or hello.get("protocol") != "1.0":
                     raise ValueError("Ожидался AIplayer с протоколом 1.0.")
+                self.features = hello.get("features", [])
         except BaseException:
             await self.close()
             raise
@@ -58,19 +66,29 @@ class Bridge:
                     continue
                 if not isinstance(event, dict):
                     continue
+                if event.get("event") == "player_chat":
+                    if self.chat.full():
+                        self.chat.get_nowait()
+                    self.chat.put_nowait(event)
+                    continue
+                if event.get("event") == "state":
+                    self.telemetry = (asyncio.get_running_loop().time(), event)
                 if event.get("event") == "container_open":
                     self.menu = event
                 if self.pending and event.get("event") == "task_status" and event.get("request_id") == self.pending:
                     self.status = event
+                    self.status_changed.set()
                 if (self.cancel_id and event.get("event") == "task_status"
                         and event.get("request_id") == self.cancel_id and event.get("status") == "cancelled"):
                     self.pending, self.cancel_id, self.status = None, None, event
+                    self.status_changed.set()
                 if self.events.full():
                     self.events.get_nowait()
                 self.events.put_nowait(event)
         except (aiohttp.ClientError, OSError):
             pass
         finally:
+            self.status_changed.set()
             if self.events.full():
                 self.events.get_nowait()
             self.events.put_nowait(None)
@@ -99,20 +117,54 @@ class Bridge:
             return {"request_id": self.pending, "status": "unconfirmed"}
         return {"message": "Нет отслеживаемой задачи."}
 
+    async def wait_for_task(self, request_id):
+        async with asyncio.timeout(60):
+            while self.pending == request_id and self.reader and not self.reader.done():
+                if self.status and self.status.get("status") in TERMINAL_STATUSES:
+                    return self.status
+                self.status_changed.clear()
+                await self.status_changed.wait()
+        return {"status": "unconfirmed", "message": "Связь с задачей потеряна. Итог не подтверждён."}
+
     async def _state(self):
         await self._send("get_state", uuid4().hex, {})
         return await self._wait(lambda event: event.get("event") == "state" and "nearby_blocks" in event, REPLY_TIMEOUT)
 
+    def recent_state(self):
+        if (self.telemetry and self.reader and not self.reader.done()
+                and asyncio.get_running_loop().time() - self.telemetry[0] < 2):
+            return self.telemetry[1]
+        return None
+
+    async def reply(self, player_uuid, text):
+        async with self.lock:
+            if self.reader and not self.reader.done():
+                await self.socket.send_json({"type": "reply_player", "player_uuid": player_uuid, "text": text[:400]})
+
+    async def connect(self):
+        async with self.lock:
+            await self._connect()
+
     async def request(self, action, payload):
         async with self.lock:
             await self._connect()
+            if action == "inventory_state":
+                if "inventory" not in self.features:
+                    return await self._state()
+                request_id = uuid4().hex
+                await self._send("get_inventory", request_id, {})
+                return await self._wait(lambda e: e.get("event") == "inventory_state" and e.get("request_id") == request_id,
+                                        REPLY_TIMEOUT)
             if action == "get_state":
                 return await self._state()
-            if action != "cancel_task" and self.task_running():
+            replacing_follow = (action == "follow_player" and self.status
+                                and self.status.get("task_type") == "follow_player")
+            if action != "cancel_task" and not replacing_follow and self.task_running():
                 return {"message": "Предыдущая задача ещё не подтверждена. Проверь aiplayer_task или используй aiplayer_cancel.",
                         "request_id": self.pending}
             try:
-                await self._state()
+                if self.recent_state() is None:
+                    await self._state()
             except TimeoutError:
                 return {"message": "Персонаж не ответил на проверку состояния. Команда не отправлена; проверь /aibot status."}
             request_id = uuid4().hex
@@ -142,7 +194,8 @@ class Bridge:
             try:
                 event = await self._wait(
                     lambda e: e.get("request_id") == request_id and e.get("event") == "task_status"
-                    and e.get("status") in TERMINAL_STATUSES, REPLY_TIMEOUT,
+                    and (e.get("status") in TERMINAL_STATUSES
+                         or action == "follow_player" and e.get("status") == "started"), REPLY_TIMEOUT,
                 )
             except (TimeoutError, ConnectionError):
                 return {"request_id": request_id, "status": "unconfirmed", "last_event": self.status if action != "cancel_task" else None,

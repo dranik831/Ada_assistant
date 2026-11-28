@@ -161,7 +161,7 @@ async def handle_local_request(text: str) -> str:
     async with _chat_processing_locks[admin_id]:
         decision = await brain.process_interaction(
             admin_id, line, True, "[Запрос набран в локальном меню на ПК Создателя.]\n",
-            chat_id=admin_id, current_message_ids=[row_id],
+            chat_id=admin_id, current_message_ids=[row_id], local_request=True,
         )
     if decision.get("error"):
         return f"Ошибка LLM: {decision['error']}"

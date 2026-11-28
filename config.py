@@ -60,6 +60,8 @@ MODULE_EMAIL=false
 MODULE_MINECRAFT=false
 MODULE_AIPLAYER=false
 AIPLAYER_PORT=8080
+AIPLAYER_LOCAL_MODEL=qwen3-vl:2b
+AIPLAYER_GAME_CHAT=true
 
 # Голосовое управление (Ctrl+Alt+Space). Модуль modules/voice
 VOICE_ENABLED=true

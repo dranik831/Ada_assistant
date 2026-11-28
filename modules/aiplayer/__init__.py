@@ -1,15 +1,19 @@
 """Control the AIplayer companion through its local game protocol."""
 
+import asyncio
 import json
 import os
 import re
+from contextvars import ContextVar
 from math import prod
 
 import aiohttp
 
-from module_system import HOOK_SHUTDOWN
+from module_system import HOOK_SHUTDOWN, HOOK_STARTUP
 
 from .bridge import Bridge
+from .chat import GameChat
+from .local import LocalModel
 
 DESCRIPTION = "Игровой персонаж Minecraft: осмотр мира, движение, добыча, стройка и контейнеры"
 DEFAULT_ENABLED = False
@@ -44,10 +48,12 @@ def _without_components(items):
 
 def setup(ctx):
     bridge = Bridge(_integer(int(os.getenv("AIPLAYER_PORT", "8080")), 1024, 65535))
+    local = LocalModel(os.getenv("AIPLAYER_LOCAL_MODEL", "qwen3-vl:2b"))
+    game_request = ContextVar("aiplayer_game_request", default=False)
 
     async def run(action, **payload):
-        if ctx.tools is None or not ctx.tools.is_direct_owner_request():
-            return "AIplayer доступен только по прямому запросу владельца в личке Telegram."
+        if not game_request.get() and (ctx.tools is None or not ctx.tools.aiplayer_allowed()):
+            return "AIplayer доступен по прямому запросу владельца в личке Telegram или оверлее."
         try:
             result = bridge.task_status() if action == "task" else await bridge.request(action, payload)
             if action == "get_state":
@@ -73,6 +79,30 @@ def setup(ctx):
 
     async def task():
         return await run("task")
+
+    async def inventory():
+        if ctx.tools is None or not ctx.tools.aiplayer_allowed():
+            return "AIplayer доступен по прямому запросу владельца в личке Telegram или оверлее."
+        try:
+            return await local.inventory(bridge)
+        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, KeyError):
+            return "Не удалось прочитать инвентарь. Проверь /aibot status в Minecraft."
+
+    async def plan_request(text):
+        if ctx.tools is None or not ctx.tools.aiplayer_allowed():
+            return "AIplayer доступен по прямому запросу владельца в личке Telegram или оверлее."
+        text = text.strip()
+        if not text or len(text) > 2000:
+            return "Опиши игровую задачу объёмом до 2000 символов."
+        plan = chat.start_plan(text)
+        if plan is None:
+            return "Ещё выполняется предыдущий игровой план."
+        try:
+            return await plan
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            return "Игровой план отменён."
 
     async def move(x, y, z):
         return await run("move_to", **_point(dict(x=x, y=y, z=z)))
@@ -102,6 +132,8 @@ def setup(ctx):
         return await run("close_menu")
 
     async def cancel():
+        if ctx.tools and ctx.tools.aiplayer_allowed():
+            await chat.stop_plan()
         return await run("cancel_task")
 
     faces = ["UP", "DOWN", "NORTH", "SOUTH", "EAST", "WEST"]
@@ -113,6 +145,12 @@ def setup(ctx):
     ctx.register_tool("aiplayer_task", task,
                       "Проверь последнее игровое задание по request_id. started и unconfirmed не означают успех; "
                       "после completed проверь координаты, инвентарь или нужное состояние мира.")
+    ctx.register_tool("aiplayer_inventory", inventory,
+                      "Делегировать вопрос об инвентаре Minecraft локальной модели. Вызывай сразу для вопросов о предметах Ады в игре.")
+    ctx.register_tool("aiplayer_plan", plan_request,
+                      "Передать сложную игровую задачу планировщику и локальному исполнителю Minecraft. "
+                      "Передай цель и известные ограничения, например размеры, место и материалы. "
+                      "Если цель не ясна, уточни её у владельца.", {"text": {"type": "string"}}, ["text"])
     ctx.register_tool("aiplayer_move", move, "Дойти до координат в текущем измерении.", POSITION, POSITION)
     ctx.register_tool("aiplayer_mine", mine, "Добыть до count ближайших блоков в радиусе radius. Проверь добычу в инвентаре.",
                       {"block_id": BLOCK, "count": INTEGER, "radius": INTEGER}, ["block_id"])
@@ -127,4 +165,9 @@ def setup(ctx):
                        "click_type": {"type": "string", "enum": click_types}}, ["container_id", "slot_index"])
     ctx.register_tool("aiplayer_close_menu", close_menu, "Запросить закрытие текущего игрового меню.")
     ctx.register_tool("aiplayer_cancel", cancel, "Остановить текущую игровую задачу и дождаться ответа мода.")
-    ctx.register_hook(HOOK_SHUTDOWN, bridge.close)
+    chat = GameChat(ctx, bridge, local, game_request, {
+        "move": move, "mine": mine, "build": build, "interact": interact,
+    }, state)
+    if os.getenv("AIPLAYER_GAME_CHAT", "true").strip().lower() in {"true", "1", "yes", "on"}:
+        ctx.register_hook(HOOK_STARTUP, chat.start)
+    ctx.register_hook(HOOK_SHUTDOWN, chat.close)
