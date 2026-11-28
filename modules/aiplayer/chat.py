@@ -92,7 +92,7 @@ class GameChat:
             elif intent == "unavailable":
                 if not addressed:
                     return
-                reply = "Локальная модель Ollama не ответила."
+                reply = "Быстрая модель не ответила. Проверь её настройки."
             else:
                 return
         except Exception as exc:

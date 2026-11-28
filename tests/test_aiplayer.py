@@ -6,7 +6,7 @@ import sys
 from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -17,6 +17,28 @@ import module_system
 from modules import aiplayer
 from modules.aiplayer import bridge
 from modules.aiplayer.chat import GameChat
+from modules.aiplayer.local import LocalModel
+
+
+async def check_groq_request():
+    model = LocalModel("openai/gpt-oss-120b", base_url="https://api.groq.com/openai/v1/", api_key="test-key")
+    with patch("modules.aiplayer.local.aiohttp.ClientSession") as client:
+        session = MagicMock()
+        client.return_value.__aenter__ = AsyncMock(return_value=session)
+        response_context = MagicMock()
+        response = MagicMock(status=200)
+        response_context.__aenter__ = AsyncMock(return_value=response)
+        session.post = MagicMock(return_value=response_context)
+        response.json = AsyncMock(return_value={"choices": [{"message": {"content": '{"intent":"ignore","reply":""}'}}]})
+        assert (await model.chat_decision("hello", [], False, ""))["intent"] == "ignore"
+        call = session.post.call_args
+    assert call.args == ("https://api.groq.com/openai/v1/chat/completions",)
+    assert call.kwargs["headers"] == {"Authorization": "Bearer test-key"}
+    assert call.kwargs["allow_redirects"] is False
+    payload = call.kwargs["json"]
+    assert payload["reasoning_effort"] == "low" and payload["include_reasoning"] is False
+    assert payload["response_format"]["json_schema"]["strict"] is True
+    assert set(payload["response_format"]["json_schema"]["schema"]["required"]) == {"intent", "reply"}
 
 
 async def check_game_chat():
@@ -161,6 +183,7 @@ async def check_protocol():
 
 
 if __name__ == "__main__":
+    asyncio.run(check_groq_request())
     asyncio.run(check_protocol())
     asyncio.run(check_game_chat())
     asyncio.run(check_plan_waits_for_result())

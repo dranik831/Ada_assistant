@@ -61,6 +61,9 @@ MODULE_MINECRAFT=false
 MODULE_AIPLAYER=false
 AIPLAYER_PORT=8080
 AIPLAYER_LOCAL_MODEL=qwen3-vl:2b
+AIPLAYER_FAST_BASE_URL=
+AIPLAYER_FAST_MODEL=openai/gpt-oss-120b
+AIPLAYER_FAST_API_KEY=
 AIPLAYER_GAME_CHAT=true
 
 # Голосовое управление (Ctrl+Alt+Space). Модуль modules/voice

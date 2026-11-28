@@ -1,8 +1,9 @@
-"""Short Minecraft requests via the local Ollama model."""
+"""Short Minecraft requests via Ollama or an OpenAI-compatible API."""
 
 import asyncio
 import json
 from collections import Counter
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -13,8 +14,12 @@ SHORT_COMMANDS = {
 
 
 class LocalModel:
-    def __init__(self, model):
+    def __init__(self, model, *, base_url="", api_key=""):
         self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.groq_gpt_oss = (urlsplit(self.base_url).hostname == "api.groq.com"
+                             and model.startswith("openai/gpt-oss-"))
 
     async def ask(self, instructions, data, *, choices=(), reply=False):
         content = json.dumps(data, ensure_ascii=False).replace("<|", "\\u003c|")
@@ -30,6 +35,8 @@ class LocalModel:
             if reply:
                 body["format"]["properties"]["reply"] = {"type": "string"}
                 body["format"]["required"].append("reply")
+        if self.base_url:
+            return await self._ask_compatible(body["messages"], body.get("format"))
         endpoint = "chat"
         if self.model.startswith("qwen3-vl:"):
             # Some Ollama builds ignore think=false for this model's chat template.
@@ -45,6 +52,30 @@ class LocalModel:
                 response.raise_for_status()
                 result = await response.json()
                 return (result["response"] if endpoint == "generate" else result["message"]["content"]).strip()
+
+    async def _ask_compatible(self, messages, schema):
+        if not self.api_key:
+            raise ValueError("Set AIPLAYER_FAST_API_KEY in .env")
+        payload = {"model": self.model, "messages": messages, "max_completion_tokens": 512, "temperature": 0}
+        if schema:
+            payload["response_format"] = {"type": "json_object"}
+        if self.groq_gpt_oss:
+            payload["reasoning_effort"] = "low"
+            payload["include_reasoning"] = False
+            if schema:
+                payload["response_format"] = {"type": "json_schema", "json_schema": {
+                    "name": "aiplayer_decision", "strict": True, "schema": schema,
+                }}
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+            async with session.post(f"{self.base_url}/chat/completions", json=payload,
+                                    headers={"Authorization": f"Bearer {self.api_key}"}, allow_redirects=False) as response:
+                if response.status != 200:
+                    raise ValueError(f"AIplayer fast API: HTTP {response.status}")
+                result = await response.json()
+                content = next(iter(result.get("choices", [])), {}).get("message", {}).get("content")
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError("AIplayer fast API returned no text")
+                return content.strip()
 
     async def chat_decision(self, text, history, can_control, persona):
         try:

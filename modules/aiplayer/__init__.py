@@ -48,7 +48,12 @@ def _without_components(items):
 
 def setup(ctx):
     bridge = Bridge(_integer(int(os.getenv("AIPLAYER_PORT", "8080")), 1024, 65535))
-    local = LocalModel(os.getenv("AIPLAYER_LOCAL_MODEL", "qwen3-vl:2b"))
+    fast_url = os.getenv("AIPLAYER_FAST_BASE_URL", "").strip()
+    local = LocalModel(
+        os.getenv("AIPLAYER_FAST_MODEL", "openai/gpt-oss-120b").strip() if fast_url
+        else os.getenv("AIPLAYER_LOCAL_MODEL", "qwen3-vl:2b"),
+        base_url=fast_url, api_key=os.getenv("AIPLAYER_FAST_API_KEY", "").strip(),
+    )
     game_request = ContextVar("aiplayer_game_request", default=False)
 
     async def run(action, **payload):
@@ -167,7 +172,7 @@ def setup(ctx):
                       "Проверь последнее игровое задание по request_id. started и unconfirmed не означают успех; "
                       "после completed проверь координаты, инвентарь или нужное состояние мира.")
     ctx.register_tool("aiplayer_inventory", inventory,
-                      "Делегировать вопрос об инвентаре Minecraft локальной модели. Вызывай сразу для вопросов о предметах Ады в игре.")
+                      "Делегировать вопрос об инвентаре Minecraft быстрой модели. Вызывай сразу для вопросов о предметах Ады в игре.")
     ctx.register_tool("aiplayer_plan", plan_request,
                       "Передать сложную игровую задачу планировщику и локальному исполнителю Minecraft. "
                       "Передай цель и известные ограничения, например размеры, место и материалы. "
