@@ -78,13 +78,49 @@ async def check_plan_waits_for_result():
     ctx = SimpleNamespace(service=lambda name: SimpleNamespace(agent=SimpleNamespace(_completion=planner)))
     game_request = ContextVar("test_plan", default=False)
     chat = GameChat(ctx, game_bridge, local, game_request, {"move": AsyncMock()}, state)
-    assert await chat.plan("Move to x=2") == "Arrived"
+    assert "подтвердил шаги (1)" in await chat.plan("Move to x=2", use_main=True)
     game_bridge.wait_for_task.assert_awaited_once_with("move-1")
     assert local.execute_step.await_count == 1 and state.await_count == 2
     payload = json.loads(planner.await_args.kwargs["messages"][-1]["content"])
     assert payload["state"]["position"]["x"] == 2
     assert payload["completed_steps"][0]["args"] == args
     assert not game_request.get()
+
+
+async def check_fast_steps():
+    point = {"x": 2, "y": 60, "z": 2}
+    actions = {
+        "move": AsyncMock(return_value='{"status":"completed","message":"Arrived"}'),
+        "break_at": AsyncMock(return_value='{"status":"failed","message":"Protected"}'),
+    }
+    local = LocalModel("test")
+    local.choose_step = AsyncMock(side_effect=[
+        {"action": "done", "reply": "I did it"},
+        {"action": "move", "args": point},
+        {"action": "ask_main"},
+    ])
+    planner = AsyncMock(return_value=SimpleNamespace(content=json.dumps({"action": "break_at", "args": point})))
+    ctx = SimpleNamespace(service=lambda name: SimpleNamespace(agent=SimpleNamespace(_completion=planner)))
+    chat = GameChat(ctx, None, local, ContextVar("fast_steps"), actions, AsyncMock(return_value="{}"))
+    assert "ни одного" in await chat.plan("Move and break")
+    actions["move"].assert_not_awaited()
+    result = await chat.plan("Move and break")
+    assert "Подтверждено шагов: 1" in result and "Protected" in result
+    actions["move"].assert_awaited_once_with(**point)
+    actions["break_at"].assert_awaited_once_with(**point)
+    planner.assert_awaited_once()
+
+    actions["break_at"].return_value = '{"status":"completed","message":"Broke block"}'
+    actions["place_at"] = AsyncMock(return_value='{"status":"completed","message":"Placed dirt"}')
+    local.choose_step = AsyncMock(side_effect=[
+        {"action": "move", "args": point},
+        {"action": "break_at", "args": point},
+        {"action": "place_at", "args": {**point, "block_id": "dirt"}},
+        {"action": "done", "reply": "Ignored model claim"},
+    ])
+    result = await chat.plan("Move, break and place")
+    assert "(3): Arrived; Broke block; Placed dirt" in result
+    actions["place_at"].assert_awaited_once_with(**point, block_id="dirt")
 
 
 async def check_protocol():
@@ -96,7 +132,7 @@ async def check_protocol():
     async def endpoint(request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
-        await ws.send_json({"event": "connected", "protocol": "1.0", "features": ["mine_below", "inventory_hand", "drop_item"]})
+        await ws.send_json({"event": "connected", "protocol": "1.0", "features": ["mine_below", "inventory_hand", "drop_item", "exact_blocks"]})
         async for message in ws:
             command = message.json()
             commands.append(command)
@@ -121,7 +157,7 @@ async def check_protocol():
                 await ws.send_json({**menu, "slots": [{"slot_index": 4, "count": 0}]})
             elif action == "cancel_task":
                 await ws.send_json({**result, "status": "cancelled"})
-            elif action in {"mine_block", "mine_below", "build_line"}:
+            elif action in {"mine_block", "mine_below", "build_line", "break_at", "place_at"}:
                 await ws.send_json(result)
             elif action == "put_away_hand":
                 await ws.send_json(result)
@@ -160,6 +196,10 @@ async def check_protocol():
                 assert commands[-1]["bare_hand"] is True
                 assert json.loads(await tools["aiplayer_dig_below"]())["status"] == "completed"
                 assert commands[-1]["type"] == "mine_below" and commands[-1]["count"] == 2 and commands[-1]["bare_hand"] is True
+                assert json.loads(await tools["aiplayer_break_at"](2, 59, 3))["status"] == "completed"
+                assert (commands[-1]["type"], commands[-1]["x"], commands[-1]["y"], commands[-1]["z"]) == ("break_at", 2, 59, 3)
+                assert json.loads(await tools["aiplayer_place_at"](2, 59, 3, "dirt"))["status"] == "completed"
+                assert (commands[-1]["type"], commands[-1]["block_id"]) == ("place_at", "minecraft:dirt")
                 assert json.loads(await tools["aiplayer_put_away"]())["status"] == "completed"
                 assert commands[-1]["type"] == "put_away_hand" and commands[-1]["hand"] == "MAIN_HAND"
                 assert json.loads(await tools["aiplayer_put_away"]("OFF_HAND"))["status"] == "completed"
@@ -187,4 +227,5 @@ if __name__ == "__main__":
     asyncio.run(check_protocol())
     asyncio.run(check_game_chat())
     asyncio.run(check_plan_waits_for_result())
+    asyncio.run(check_fast_steps())
     print("AIplayer protocol checks passed")

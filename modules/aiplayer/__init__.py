@@ -112,6 +112,17 @@ def setup(ctx):
     async def move(x, y, z):
         return await run("move_to", **_point(dict(x=x, y=y, z=z)))
 
+    async def break_at(x, y, z, bare_hand=False):
+        if type(bare_hand) is not bool:
+            raise ValueError("bare_hand должен быть true или false.")
+        return await run("break_at", **_point(dict(x=x, y=y, z=z)), bare_hand=bare_hand)
+
+    async def place_at(x, y, z, block_id):
+        block_id = _block(block_id)
+        if ":" not in block_id:
+            block_id = "minecraft:" + block_id
+        return await run("place_at", **_point(dict(x=x, y=y, z=z)), block_id=block_id)
+
     async def mine(block_id, count=1, radius=16, bare_hand=False):
         if type(bare_hand) is not bool:
             raise ValueError("bare_hand должен быть true или false.")
@@ -178,6 +189,10 @@ def setup(ctx):
                       "Передай цель и известные ограничения, например размеры, место и материалы. "
                       "Если цель не ясна, уточни её у владельца.", {"text": {"type": "string"}}, ["text"])
     ctx.register_tool("aiplayer_move", move, "Дойти до координат в текущем измерении.", POSITION, POSITION)
+    ctx.register_tool("aiplayer_break_at", break_at, "Сломать ровно один блок по указанным координатам.",
+                      {**POSITION, "bare_hand": {"type": "boolean"}}, POSITION)
+    ctx.register_tool("aiplayer_place_at", place_at, "Поставить блок из инвентаря точно в указанную клетку.",
+                      {**POSITION, "block_id": BLOCK}, [*POSITION, "block_id"])
     ctx.register_tool("aiplayer_mine", mine, "Добыть до count ближайших блоков в радиусе radius. Проверь добычу в инвентаре.",
                       {"block_id": BLOCK, "count": INTEGER, "radius": INTEGER, "bare_hand": {"type": "boolean"}}, ["block_id"])
     ctx.register_tool("aiplayer_dig_below", dig,
@@ -205,6 +220,7 @@ def setup(ctx):
     chat = GameChat(ctx, bridge, local, game_request, {
         "move": move, "mine": mine, "dig": dig, "build": build, "interact": interact,
         "put_away": put_away, "drop": drop,
+        "break_at": break_at, "place_at": place_at,
     }, state)
     if os.getenv("AIPLAYER_GAME_CHAT", "true").strip().lower() in {"true", "1", "yes", "on"}:
         ctx.register_hook(HOOK_STARTUP, chat.start)

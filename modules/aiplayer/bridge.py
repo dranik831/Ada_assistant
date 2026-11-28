@@ -148,6 +148,8 @@ class Bridge:
     async def request(self, action, payload):
         async with self.lock:
             await self._connect()
+            if action in {"break_at", "place_at"} and "exact_blocks" not in self.features:
+                return {"status": "failed", "message": "Точечные операции требуют AIplayer 0.5.0."}
             if action == "mine_below" and "mine_below" not in self.features:
                 return {"message": "Копание под собой требует AIplayer 0.3.0."}
             feature = {"put_away_hand": "inventory_hand", "drop_item": "drop_item"}.get(action)
