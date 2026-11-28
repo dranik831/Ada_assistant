@@ -22,7 +22,7 @@ class AgentTools:
         self._actor_context: ContextVar[int] = ContextVar("ada_actor_context", default=0)
         self._chat_context: ContextVar[int] = ContextVar("ada_chat_context", default=0)
         self._memory_write_context: ContextVar[bool] = ContextVar("ada_memory_write_context", default=False)
-        self._browser_context: ContextVar[bool] = ContextVar("ada_browser_context", default=False)
+        self._direct_owner_context: ContextVar[bool] = ContextVar("ada_direct_owner_context", default=False)
         self._calendar_lock = asyncio.Lock()
 
 
@@ -35,10 +35,14 @@ class AgentTools:
         self._chat_context.set(chat_id)
         self._admin_context.set(bool(is_admin))
         self._memory_write_context.set(bool(allow_memory_write))
-        self._browser_context.set(bool(allow_browser and is_admin and actor_id == chat_id and chat_id > 0))
+        self._direct_owner_context.set(bool(allow_browser and is_admin and actor_id == chat_id and chat_id > 0))
 
     def browser_allowed(self) -> bool:
-        return self._browser_context.get()
+        return self.is_direct_owner_request()
+
+    def is_direct_owner_request(self) -> bool:
+        """A live, non-forwarded request in the owner's Telegram private chat."""
+        return self._direct_owner_context.get()
 
     def _is_admin(self) -> bool:
 

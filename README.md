@@ -53,6 +53,7 @@
   * `modules/vision` — описание фото и стикеров в чатах, инструмент `look_at_screen` (скриншот экрана Создателя); по умолчанию через основной LLM-провайдер, при необходимости — через отдельную vision-модель (`VISION_BASE_URL`).
   * `modules/voice` — запись с микрофона и распознавание речи (Whisper medium локально или внешний сервер).
   * `modules/minecraft` — RCON-команды на сервере Minecraft (`send_minecraft_command`, `send_minecraft_chat`) и автономное общение в игровом чате: следит за `logs/latest.log`, отвечает игрокам так же, как в группах Telegram.
+  * `modules/aiplayer` — управление игровым персонажем через мод AIplayer. [Настройка и команды](modules/README.md#aiplayer).
 
 * **Супервизор (`run.py`)**: Обёртка процесса с автоматическим перезапуском при сбоях.
 

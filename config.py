@@ -58,6 +58,8 @@ MODULE_SCHEDULE_COLLEGE=true
 MODULE_SECRETARY=true
 MODULE_EMAIL=false
 MODULE_MINECRAFT=false
+MODULE_AIPLAYER=false
+AIPLAYER_PORT=8080
 
 # Голосовое управление (Ctrl+Alt+Space). Модуль modules/voice
 VOICE_ENABLED=true
