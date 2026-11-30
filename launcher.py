@@ -98,28 +98,58 @@ class Launcher:
         for child in self.root.winfo_children():
             child.destroy()
         dark = self.theme != 'light'
-        self.bg, self.surface, self.fg, self.muted = (
-            ('#131a19', '#1d2825', '#ecf5f0', '#a1b9ae') if dark else
-            ('#edf3f0', '#ffffff', '#152721', '#486057'))
+        # Dranik Studio's CSS palette, with local system fonts for offline use.
+        self.bg, self.surface, self.fg, self.muted, self.line = (
+            ('#16161c', '#1e1e26', '#f1f0ec', '#a0a0ab', '#2b2b35') if dark else
+            ('#faf9f7', '#ffffff', '#1b1b22', '#71717c', '#eae8e3'))
+        pink, lilac, green = '#f5a8c7', '#b9ace9', '#a9e39a'
+        hover = '#32303c' if dark else '#f1ecf7'
         self.root.configure(bg=self.bg)
         style = ttk.Style(self.root)
         style.theme_use('clam')
-        style.configure('.', background=self.bg, foreground=self.fg, font=('Segoe UI', 10), fieldbackground=self.surface)
-        style.configure('TButton', padding=(12, 7), background=self.surface, bordercolor=self.surface)
-        style.map('TButton', background=[('active', '#386355')], foreground=[('active', '#ffffff')])
-        style.configure('Primary.TButton', background='#147158', foreground='white')
-        style.configure('TCheckbutton', indicatorbackground=self.surface, indicatorforeground=self.fg)
-        style.map('TCheckbutton', indicatorbackground=[('selected', '#438b75')])
-        style.configure('TNotebook', borderwidth=0)
-        style.configure('TNotebook.Tab', padding=(16, 9), background=self.surface, foreground=self.fg)
-        style.map('TNotebook.Tab', background=[('selected', '#147158')], foreground=[('selected', 'white')])
-        style.configure('Title.TLabel', font=('Segoe UI Semibold', 23))
+        style.configure('.', background=self.bg, foreground=self.fg, font=('Segoe UI', 10),
+                        fieldbackground=self.surface, bordercolor=self.line,
+                        lightcolor=self.line, darkcolor=self.line, selectbackground=lilac,
+                        selectforeground='#1b1b22', insertcolor=self.fg, focuscolor=lilac)
+        style.configure('TButton', padding=(14, 8), background=self.surface, borderwidth=1)
+        style.map('TButton', background=[('disabled', self.bg), ('active', hover)],
+                  foreground=[('disabled', self.muted)])
+        style.configure('Primary.TButton', background=lilac, foreground='#1b1b22', bordercolor=lilac)
+        style.map('Primary.TButton', background=[('disabled', self.bg), ('active', pink)])
+        style.configure('TCheckbutton', indicatorbackground=self.surface, indicatorforeground='#1b1b22')
+        style.map('TCheckbutton', background=[('active', hover)],
+                  indicatorbackground=[('selected', lilac)])
+        style.configure('TNotebook', borderwidth=0, tabmargins=(0, 0, 0, 8))
+        style.configure('TNotebook.Tab', padding=(16, 9), borderwidth=0, background=self.bg, foreground=self.muted)
+        style.map('TNotebook.Tab', background=[('selected', lilac), ('active', hover)],
+                  foreground=[('selected', '#1b1b22'), ('active', self.fg)])
+        style.configure('Title.TLabel', font=('Segoe UI Semibold', 24))
         style.configure('Heading.TLabel', font=('Segoe UI Semibold', 14))
         style.configure('Muted.TLabel', foreground=self.muted)
-        header = ttk.Frame(self.root, padding=(22, 14))
+        style.configure('Card.TFrame', background=self.surface, borderwidth=1, relief='solid')
+        style.configure('Card.TLabel', background=self.surface, font=('Segoe UI Semibold', 12))
+        style.configure('CardMeta.TLabel', background=self.surface, foreground=self.muted)
+        style.configure('Card.TCheckbutton', background=self.surface)
+        header = ttk.Frame(self.root, padding=(24, 14))
         header.pack(fill='x')
-        ttk.Label(header, text='Ada Desktop', style='Title.TLabel').pack(side='left')
+        tk.Label(header, text='A', bg=lilac, fg='#1b1b22', font=('Segoe UI Semibold', 15), width=2).pack(side='left')
+        ttk.Label(header, text='ada.desktop', style='Heading.TLabel').pack(side='left', padx=(10, 13))
+        ttk.Label(header, text='dranik.studio', style='Muted.TLabel').pack(side='left')
         ttk.Button(header, text='⚙ ' + self.tr('Параметры', 'Preferences'), command=self.preferences).pack(side='right')
+        accent = tk.Canvas(self.root, height=3, highlightthickness=0, bg=self.bg)
+        accent.pack(fill='x', padx=24, pady=(0, 16))
+
+        def draw_accent(event):
+            accent.delete('all')
+            stops = [accent.winfo_rgb(color) for color in (pink, lilac, green)]
+            for index in range(96):
+                segment, step = divmod(index, 48)
+                rgb = tuple(round((a + (b - a) * step / 47) / 257)
+                            for a, b in zip(stops[segment], stops[segment + 1]))
+                accent.create_rectangle(index * event.width // 96, 0, (index + 1) * event.width // 96, 3,
+                                        width=0, fill='#%02x%02x%02x' % rgb)
+
+        accent.bind('<Configure>', draw_accent)
         self.tabs = ttk.Notebook(self.root)
         self.tabs.pack(fill='both', expand=True, padx=22, pady=(0, 10))
         self.status = tk.StringVar(value=status)
@@ -173,9 +203,14 @@ class Launcher:
         ttk.Button(panel, text=self.tr('Сохранить', 'Save'), command=lambda: self.perform(save)).pack(anchor='e')
 
     def control_page(self, page):
-        ttk.Label(page, text=self.tr('Состояние Ады', 'Ada status'), style='Heading.TLabel').pack(anchor='w')
-        self.process_status = ttk.Label(page, style='Title.TLabel')
-        self.process_status.pack(anchor='w', pady=(12, 18))
+        ttk.Label(page, text=self.tr('Состояние Ады', 'Ada status'), style='Muted.TLabel').pack(anchor='w')
+        state = ttk.Frame(page)
+        state.pack(fill='x', pady=(7, 20))
+        self.state_dot = tk.Canvas(state, width=16, height=16, bg=self.bg, highlightthickness=0)
+        self.state_dot.pack(side='left', padx=(0, 9))
+        self.state_dot.create_oval(3, 3, 13, 13, width=0, tags='dot')
+        self.process_status = ttk.Label(state, style='Title.TLabel')
+        self.process_status.pack(side='left')
         buttons = ttk.Frame(page)
         buttons.pack(anchor='w')
         self.process_buttons = {}
@@ -197,6 +232,8 @@ class Launcher:
         if self.state in ('failed', 'retry') and self.exit_code is not None:
             text += f' · {self.tr("код выхода", "exit code")} {self.exit_code}'
         self.process_status.configure(text=text)
+        colors = {'ready': '#69ad59', 'retry': '#ba8b37', 'starting': '#9e86db', 'failed': '#d5708e'}
+        self.state_dot.itemconfigure('dot', fill=colors.get(self.state, self.muted))
         states = {'start': ('stopped', 'failed'), 'stop': ('ready', 'starting', 'retry'),
                   'restart': ('ready', 'starting', 'retry', 'failed')}
         for action, button in self.process_buttons.items():
@@ -312,6 +349,8 @@ class Launcher:
         area = ttk.Frame(page)
         area.pack(fill='both', expand=True)
         text = tk.Text(area, bg=self.surface, fg=self.fg, insertbackground=self.fg,
+                       selectbackground='#b9ace9', selectforeground='#1b1b22', padx=12, pady=10,
+                       highlightthickness=1, highlightbackground=self.line, highlightcolor='#b9ace9',
                        font=('Consolas', 11), wrap='none', undo=True, relief='flat', **options)
         vertical = ttk.Scrollbar(area, command=text.yview)
         horizontal = ttk.Scrollbar(area, orient='horizontal', command=text.xview)
@@ -401,21 +440,24 @@ class Launcher:
         if not (installed or self.catalog):
             ttk.Label(self.module_body, text=self.tr('Нет модулей', 'No modules'), style='Muted.TLabel').pack(anchor='w')
         for name in sorted(installed | self.catalog.keys()):
-            row = ttk.Frame(self.module_body, padding=(10, 8), relief='groove')
+            row = ttk.Frame(self.module_body, padding=(14, 10), style='Card.TFrame')
             row.pack(fill='x', pady=(0, 6), padx=(0, 12))
             metadata = self.catalog.get(name, {})
-            ttk.Label(row, text=metadata.get('title', name), style='Heading.TLabel').pack(side='left')
+            row.columnconfigure(0, weight=1)
+            title = ttk.Label(row, text=metadata.get('title') or name, style='Card.TLabel')
+            title.grid(row=0, column=0, sticky='w')
             if name in installed:
                 value = tk.BooleanVar(value=self.config['modules'][name])
                 self.card_flags[name] = value
                 ttk.Checkbutton(row, text=self.tr('Включён', 'Enabled'), variable=value,
-                                command=lambda name=name, value=value: self.toggle(name, value.get())).pack(side='right')
+                                style='Card.TCheckbutton',
+                                command=lambda name=name, value=value: self.toggle(name, value.get())).grid(row=0, column=1, sticky='e', padx=(10, 0))
             else:
                 ttk.Button(row, text=self.tr('↓ Установить', '↓ Install'),
-                           command=lambda name=name: self.install(name)).pack(side='right')
+                           command=lambda name=name: self.install(name)).grid(row=0, column=1, sticky='e', padx=(10, 0))
             description = metadata.get('description', '')
             if description:
-                ttk.Label(row, text=description, wraplength=360, style='Muted.TLabel').pack(side='left', padx=10)
+                ttk.Label(row, text=description, wraplength=475, style='CardMeta.TLabel').grid(row=1, column=0, columnspan=2, sticky='w', pady=(4, 0))
 
     def install(self, name):
         if messagebox.askyesno('GitHub', self.tr(f'Установить {name} из релиза автора?', f'Install {name} from the author’s release?'), parent=self.root):
