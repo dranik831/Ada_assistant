@@ -1,0 +1,130 @@
+"""Smoke test the desktop lifecycle without using a real Telegram session."""
+import hashlib
+import io
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_launcher():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ('launcher.py', 'desktop_supervisor.py', 'module_catalog.py', 'control_bot.py',
+                     'control_web.py', 'control_channel.py', 'process_lock.py', 'settings_store.py'):
+            shutil.copy(ROOT / name, root)
+        (root / 'config').mkdir()
+        for name in ('defaults.json', '.env.example', 'personality.default.json'):
+            shutil.copy(ROOT / 'config' / name, root / 'config')
+        (root / 'main.py').write_text('''
+import asyncio, os
+from pathlib import Path
+from control_channel import serve
+
+async def main():
+    marker = Path('fail-once')
+    if marker.exists():
+        marker.unlink()
+        raise SystemExit(7)
+    stop, ready = asyncio.Event(), asyncio.Event()
+    async with serve(Path(os.environ['ADA_CONTROL_ENDPOINT']), os.environ['ADA_CONTROL_SECRET'], None, stop, ready):
+        ready.set()
+        await stop.wait()
+
+asyncio.run(main())
+''', encoding='utf-8')
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, 'w') as archive:
+            archive.writestr('demo/__init__.py', 'raise AssertionError("Installer must not import the module")')
+        shutil.copy(__file__, root / 'smoke.py')
+        subprocess.run([sys.executable, str(root / 'smoke.py'), package.getvalue().hex(),
+                        hashlib.sha256(package.getvalue()).hexdigest()], cwd=root.parent, check=True, timeout=40)
+
+
+def exercise_ui(package, digest):
+    import time
+    import customtkinter as ctk
+    import module_catalog
+    from launcher import Launcher
+    from settings_store import BASE_DIR, ENV_FILE, refresh
+
+    module_catalog.download = lambda asset, limit: package
+    root = ctk.CTk()
+    root.withdraw()
+    app = Launcher(root)
+    app.toggle_env()
+    app.env_text.insert('end', '\nLLM_API_KEY=demo\n')
+    app.save_env()
+    assert 'LLM_API_KEY=demo' in ENV_FILE.read_text('utf-8')
+    app.toggle_env()
+    try:
+        module_catalog.install('demo', {'asset': 'demo.zip', 'sha256': '0' * 64})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Invalid digest accepted')
+    module_catalog.install('demo', {'asset': 'demo.zip', 'sha256': digest})
+    app.add_installed()
+    assert not app.card_flags['demo'].get()
+    card = app.module_body.winfo_children()[0]
+    switch = next(child for child in card.winfo_children() if isinstance(child, ctk.CTkSwitch))
+    switch.toggle()
+    assert app.config_flags['demo'].get() and app.card_flags['demo'].get() and refresh()['modules']['demo']
+    app.theme, app.language = 'light', 'en'
+    app.build(4)
+    assert app.tabs.get() == 'Modules'
+    assert ctk.get_appearance_mode() == 'Light'
+
+    app.catalog = {f'example_{i}': {} for i in range(30)}
+    app.module_cards()
+    root.deiconify()
+    root.update()
+    canvas = app.module_body.master
+    scrollbar = next(child for child in canvas.master.winfo_children() if isinstance(child, ctk.CTkScrollbar))
+    card = app.module_body.winfo_children()[0]
+    switch = next(child for child in card.winfo_children() if isinstance(child, ctk.CTkSwitch))
+    label = next(child for child in card.winfo_children() if isinstance(child, ctk.CTkLabel))
+    for target in (label.winfo_children()[-1], card.winfo_children()[0],
+                   switch.winfo_children()[0], scrollbar.winfo_children()[0]):
+        canvas.yview_moveto(0)
+        root.update_idletasks()
+        before = canvas.canvasy(0)
+        target.event_generate('<MouseWheel>', delta=-120)
+        assert canvas.canvasy(0) - before == 48, str(target)
+        target.event_generate('<MouseWheel>', delta=120)
+        assert canvas.canvasy(0) == before, str(target)
+    root.withdraw()
+
+    def wait_for(state):
+        deadline = time.monotonic() + 10
+        while (app.state != state or app.busy) and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.05)
+        assert app.state == state and not app.busy, (app.state, app.busy)
+
+    app.process_action('start')
+    wait_for('ready')
+    app.process_action('restart')
+    wait_for('ready')
+    app.process_action('stop')
+    wait_for('stopped')
+    (BASE_DIR / 'fail-once').touch()
+    app.process_action('start')
+    wait_for('retry')
+    assert app.exit_code == 7
+    wait_for('ready')
+    app.close()
+    app.worker_thread.join(timeout=3)
+    assert not app.worker_thread.is_alive()
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 3:
+        exercise_ui(bytes.fromhex(sys.argv[1]), sys.argv[2])
+    else:
+        test_launcher()
+        print('Desktop launcher checks passed')

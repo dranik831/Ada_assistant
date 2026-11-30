@@ -24,9 +24,9 @@ from control_channel import request
 from control_web import EnvEditor, make_app, parse_ids
 from process_lock import InstanceRunning, instance_lock
 
-ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
-LOG = ROOT / "logs" / "ada.log"
+from settings_store import BASE_DIR as ROOT, DATA_DIR as DATA, ENV_FILE, LOGS_DIR, RESOURCES, refresh
+
+LOG = LOGS_DIR / "ada.log"
 LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 LOG_HEADER = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ \[(\w+)\] \[")
 MENU = (
@@ -38,8 +38,9 @@ MENU = (
 
 
 class AdaProcess:
-    def __init__(self, endpoint):
+    def __init__(self, endpoint, output=None):
         self.endpoint = endpoint
+        self.output = output
         self.child = None
         self.secret = ""
         self.lifecycle = asyncio.Lock()
@@ -92,10 +93,21 @@ class AdaProcess:
         env = os.environ.copy()
         env.update(ADA_CONTROL_ENDPOINT=str(self.endpoint), ADA_CONTROL_SECRET=self.secret)
         env.pop("CONTROL_BOT_TOKEN", None)
+        if self.output is not None:
+            env['ADA_DESKTOP_WORKER'] = '1'
+            env['PYTHONIOENCODING'] = 'utf-8'
+        flags = 0
+        if os.name == 'nt':
+            flags = subprocess.CREATE_NO_WINDOW if self.output is not None else subprocess.CREATE_NEW_PROCESS_GROUP
+        if getattr(sys, 'frozen', False):
+            args = [sys.executable, '--ada-worker']
+        else:
+            args = [sys.executable, '-u', str(ROOT / 'main.py')]
         self.child = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", str(ROOT / "main.py"), cwd=ROOT, env=env,
+            *args, cwd=ROOT, env=env,
             stdin=asyncio.subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            stdout=asyncio.subprocess.DEVNULL if self.output is not None else None, stderr=self.output,
+            creationflags=flags,
         )
         return f"Запускаю Аду (PID {self.child.pid}). Готовность: /status."
 
@@ -117,8 +129,9 @@ class AdaProcess:
 
 
 class LogTail:
-    def __init__(self, path, history_bytes=0):
+    def __init__(self, path, history_bytes=0, raw=False):
         self.path = path
+        self.raw = raw
         self.identity = None
         self.offset = 0
         self.level = None
@@ -147,6 +160,10 @@ class LogTail:
         result = []
         for raw in lines:
             line = raw.decode("utf-8", errors="replace").rstrip("\r")
+            if self.raw:
+                if line:
+                    result.append(('STDERR', line))
+                continue
             match = LOG_HEADER.match(line)
             if match:
                 self.level = match[1]
@@ -162,7 +179,7 @@ async def relay_logs(bot, subscriptions, token, allowed, history):
         try:
             rows = await asyncio.to_thread(tail.read)
             if rows:
-                env = dotenv_values(ROOT / ".env", interpolate=False)
+                env = dotenv_values(ENV_FILE, interpolate=False)
                 secret_values = {token}
                 secret_values.update(
                     value for key, value in (env | os.environ).items()
@@ -256,7 +273,7 @@ def make_dispatcher(allowed, ada, subscriptions, miniapp_url=""):
 
 
 async def main():
-    settings = dotenv_values(ROOT / ".env", interpolate=False)
+    settings = refresh()['settings'] | dotenv_values(ENV_FILE, interpolate=False)
     token = (settings.get("CONTROL_BOT_TOKEN") or "").strip()
     try:
         allowed = parse_ids(settings.get("CONTROL_BOT_ALLOWED_IDS"))
@@ -278,7 +295,7 @@ async def main():
     owner = int(settings.get("ADMIN_USER_ID") or 0)
     if url and owner not in allowed:
         raise SystemExit("Для Mini App укажи ADMIN_USER_ID и добавь владельца в CONTROL_BOT_ALLOWED_IDS.")
-    env = EnvEditor(ROOT / ".env", ROOT / ".env.example", owner)
+    env = EnvEditor(ENV_FILE, RESOURCES / ".env.example", owner)
     with tempfile.TemporaryDirectory(prefix="ada-control-", dir=DATA) as tmp:
         ada = AdaProcess(Path(tmp) / "port")
         subscriptions = {}

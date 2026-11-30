@@ -28,7 +28,7 @@ from control_edit import make_editor
 from process_lock import InstanceRunning, instance_lock
 
 logging.basicConfig(
-    level=os.getenv("ADA_LOG_LEVEL", "INFO").upper(),
+    level=config.setting("ADA_LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s [%(levelname)s] [%(name)s]: %(message)s",
     handlers=[
         logging.StreamHandler(sys.stdout),
@@ -161,7 +161,7 @@ async def handle_local_request(text: str) -> str:
     async with _chat_processing_locks[admin_id]:
         decision = await brain.process_interaction(
             admin_id, line, True, "[Запрос набран в локальном меню на ПК Создателя.]\n",
-            chat_id=admin_id, current_message_ids=[row_id],
+            chat_id=admin_id, current_message_ids=[row_id], local_request=True,
         )
     if decision.get("error"):
         return f"Ошибка LLM: {decision['error']}"
@@ -342,9 +342,8 @@ async def on_incoming_message(event):
     if event.message.voice or event.message.audio or event.message.video_note:
         await event.reply("Я не могу прослушивать голосовые и звонки. Напиши это текстом — так будет удобнее.")
         return
-    if event.is_private or event.message.mentioned:
-        label = await module_system.media_label(event.message)
-        text = f"{label} {text}".strip() if label else text
+    label = await module_system.media_label(event.message)
+    text = f"{label} {text}".strip() if label else text
     if not text:
         return
 
@@ -616,7 +615,7 @@ async def run_ada(stop, ready):
         autonomy.stop()
         try:
             await module_system.run_shutdown_hooks()
-            if await db.get_kv("maintenance_restart", "false") != "true":
+            if os.getenv('ADA_DESKTOP_WORKER') != '1' and await db.get_kv("maintenance_restart", "false") != "true":
                 await db.set_kv("maintenance_restart", "true")
                 if client.is_connected():
                     await tools.update_my_profile(first_name=config.MAINTENANCE_NAME)

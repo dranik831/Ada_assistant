@@ -134,7 +134,7 @@ def make_editor(db, emotions, personality, modules, agent, tools, stop):
         if command == "модули":
             await event.reply(
                 modules.status_report()[:3900]
-                + "\n\nВключение и отключение — в .env (MODULE_<ИМЯ>=true/false), затем «перезапуск»."
+                + "\n\nВключение и отключение: config/config.json, раздел modules; затем «перезапуск»."
             )
             return True
         if command == "техработы":

@@ -1,0 +1,612 @@
+"""Desktop entry point: python launcher.py."""
+import asyncio
+import json
+import queue
+import runpy
+import sys
+import tempfile
+import threading
+import tkinter as tk
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tkinter import messagebox
+
+import customtkinter as ctk
+
+import module_catalog
+from control_bot import LogTail
+from desktop_supervisor import Supervisor
+from process_lock import InstanceRunning, instance_lock
+from settings_store import CONFIG_DIR, DATA_DIR, ENV_FILE, LOGS_DIR, MODULES_DIR, _write, refresh, save_env
+
+PREFERENCES = CONFIG_DIR / 'launcher.json'
+PINK, LILAC, GREEN = '#f5a8c7', '#b9ace9', '#a9e39a'
+INK = '#1b1b22'
+LINKS = {'GitHub': 'https://github.com/dranik831', 'Сайт / Website': 'https://dranik-studio.runs-on.dev',
+         'Telegram': 'https://t.me/dranik_games'}
+STATES = {
+    'stopped': ('Остановлена', 'Stopped'), 'starting': ('Запускается', 'Starting'),
+    'ready': ('В сети', 'Online'), 'stopping': ('Останавливается', 'Stopping'),
+    'external': ('Запущена другим процессом', 'Running outside this launcher'),
+    'retry': ('Ожидание перезапуска', 'Waiting to restart'), 'failed': ('Сбой запуска', 'Startup failed'),
+}
+
+
+class Launcher:
+    def __init__(self, root):
+        self.root = root
+        self.config = refresh()
+        try:
+            prefs = json.loads(PREFERENCES.read_text('utf-8'))
+            self.language = prefs.get('language', 'ru')
+            self.theme = prefs.get('theme', 'dark')
+        except (OSError, ValueError, AttributeError):
+            self.language, self.theme = 'ru', 'dark'
+        self.catalog = {}
+        self.tasks = queue.Queue()
+        self.results = queue.Queue()
+        self.downloads = ThreadPoolExecutor(max_workers=1)
+        self.catalog_busy = False
+        self.state = 'stopped'
+        self.exit_code = None
+        self.busy = False
+        self.closing = False
+        self.log_tail = LogTail(LOGS_DIR / 'ada.log', 64 * 1024)
+        self.output_tail = LogTail(LOGS_DIR / 'launcher-worker.log', 32 * 1024, raw=True)
+        self.log_rows = []
+        root.title('Ada Desktop')
+        root.geometry('1030x710')
+        root.minsize(770, 540)
+        root.protocol('WM_DELETE_WINDOW', self.close)
+        self.build()
+        self.worker_thread = threading.Thread(target=self.worker, daemon=True)
+        self.worker_thread.start()
+        root.after(180, self.tick)
+
+    def tr(self, ru, en):
+        return en if self.language == 'en' else ru
+
+    def worker(self):
+        async def loop():
+            with tempfile.TemporaryDirectory(prefix='ada-desktop-', dir=DATA_DIR) as tmp, \
+                    (LOGS_DIR / 'launcher-worker.log').open('ab', buffering=0) as output:
+                supervisor = Supervisor(Path(tmp) / 'port', output)
+                while True:
+                    try:
+                        action = self.tasks.get_nowait()
+                    except queue.Empty:
+                        action = None
+                    try:
+                        if action == 'close':
+                            await supervisor.action('stop')
+                            return
+                        if action:
+                            await supervisor.action(action)
+                        else:
+                            await supervisor.tick()
+                    except Exception as exc:
+                        self.results.put(('error', str(exc)))
+                        if action == 'close':
+                            return
+                    self.results.put(('state', (supervisor.state, supervisor.exit_code, bool(action))))
+                    await asyncio.sleep(0.5)
+
+        try:
+            asyncio.run(loop())
+        except Exception as exc:
+            self.results.put(('error', str(exc)))
+        finally:
+            self.results.put(('closed', None))
+
+    def build(self, selected=0):
+        dark = self.theme != 'light'
+        ctk.set_appearance_mode('dark' if dark else 'light')
+        status = self.status.get() if hasattr(self, 'status') else ''
+        for child in self.root.winfo_children():
+            child.destroy()
+        self.scroll_canvases = {}
+        # Dranik Studio's CSS palette, with local system fonts for offline use.
+        self.bg, self.surface, self.fg, self.muted, self.line = (
+            ('#16161c', '#1e1e26', '#f1f0ec', '#a0a0ab', '#2b2b35') if dark else
+            ('#faf9f7', '#ffffff', '#1b1b22', '#71717c', '#eae8e3'))
+        self.hover = '#32303c' if dark else '#f1ecf7'
+        self.root.configure(fg_color=self.bg)
+        header = ctk.CTkFrame(self.root, fg_color='transparent')
+        header.pack(fill='x', padx=24, pady=14)
+        ctk.CTkLabel(header, text='A', width=34, height=34, corner_radius=9, fg_color=LILAC,
+                     text_color=INK, font=('Segoe UI', 19, 'bold')).pack(side='left')
+        self.label(header, 'ada.desktop', size=19, bold=True).pack(side='left', padx=(10, 13))
+        self.label(header, 'dranik.studio', muted=True).pack(side='left')
+        self.button(header, '⚙ ' + self.tr('Параметры', 'Preferences'), self.preferences).pack(side='right')
+        accent = tk.Canvas(self.root, height=3, highlightthickness=0, bg=self.bg)
+        accent.pack(fill='x', padx=24, pady=(0, 16))
+
+        def draw_accent(event):
+            accent.delete('all')
+            stops = [accent.winfo_rgb(color) for color in (PINK, LILAC, GREEN)]
+            for index in range(96):
+                segment, step = divmod(index, 48)
+                rgb = tuple(round((a + (b - a) * step / 47) / 257)
+                            for a, b in zip(stops[segment], stops[segment + 1]))
+                accent.create_rectangle(index * event.width // 96, 0, (index + 1) * event.width // 96, 3,
+                                        width=0, fill='#%02x%02x%02x' % rgb)
+
+        accent.bind('<Configure>', draw_accent)
+        self.tabs = ctk.CTkTabview(self.root, fg_color=self.bg, anchor='nw', text_color=self.fg,
+                                   segmented_button_fg_color=self.surface,
+                                   segmented_button_selected_color=self.hover,
+                                   segmented_button_selected_hover_color=self.hover,
+                                   segmented_button_unselected_color=self.surface,
+                                   segmented_button_unselected_hover_color=self.hover)
+        self.tabs.pack(fill='both', expand=True, padx=24, pady=(0, 10))
+        self.status = tk.StringVar(value=status)
+        self.label(self.root, '', textvariable=self.status, muted=True, anchor='w').pack(fill='x', padx=24, pady=(0, 8))
+        pages = ((self.tr('Управление', 'Control'), self.control_page),
+                 (self.tr('Конфиг', 'Configuration'), self.config_page),
+                 ('.env', self.env_page), (self.tr('Логи', 'Logs'), self.logs_page),
+                 (self.tr('Модули', 'Modules'), self.modules_page))
+        self.tab_names = [title for title, _ in pages]
+        for title, build in pages:
+            page = ctk.CTkFrame(self.tabs.add(title), fg_color='transparent')
+            page.pack(fill='both', expand=True, pady=(12, 0))
+            build(page)
+        self.tabs.set(self.tab_names[selected])
+        self.root.bind('<Control-Tab>', lambda _event: self.cycle_tab(1))
+        self.root.bind('<Control-Shift-Tab>', lambda _event: self.cycle_tab(-1))
+        self.root.bind('<MouseWheel>', self.scroll_panel)
+        self.root.bind('<Button-4>', self.scroll_panel)
+        self.root.bind('<Button-5>', self.scroll_panel)
+
+    def cycle_tab(self, step):
+        index = self.tab_names.index(self.tabs.get())
+        self.tabs.set(self.tab_names[(index + step) % len(self.tab_names)])
+
+    def label(self, parent, text, *, size=14, bold=False, muted=False, **options):
+        return ctk.CTkLabel(parent, text=text, text_color=self.muted if muted else self.fg,
+                            font=('Segoe UI', size, 'bold' if bold else 'normal'), **options)
+
+    def button(self, parent, text, command, *, primary=False, **options):
+        return ctk.CTkButton(parent, text=text, command=command, width=0, height=36, corner_radius=13,
+                             border_width=0 if primary else 1, border_color=self.line,
+                             fg_color=LILAC if primary else self.surface,
+                             hover_color=PINK if primary else self.hover,
+                             text_color=INK if primary else self.fg,
+                             text_color_disabled='#50475a' if primary else self.muted,
+                             font=('Segoe UI', 14, 'bold' if primary else 'normal'), **options)
+
+    def menu(self, parent, variable, values, **options):
+        return ctk.CTkOptionMenu(parent, variable=variable, values=list(values), fg_color=self.surface,
+                                 button_color=self.hover, button_hover_color=self.line, text_color=self.fg,
+                                 dropdown_fg_color=self.surface, dropdown_hover_color=self.hover,
+                                 dropdown_text_color=self.fg, height=34, corner_radius=10, **options)
+
+    def switch(self, parent, variable, text='', command=None):
+        return ctk.CTkSwitch(parent, text=text, variable=variable, command=command, width=42,
+                             switch_width=38, switch_height=20, text_color=self.fg,
+                             fg_color=self.muted, progress_color=LILAC,
+                             button_color='#ffffff', button_hover_color=PINK)
+
+    def scroll_panel(self, event):
+        widget = event.widget
+        while widget is not None:
+            if isinstance(widget, ctk.CTkScrollbar) and event.num not in (4, 5):
+                # CustomTkinter already forwards MouseWheel on the scrollbar.
+                return
+            canvas = self.scroll_canvases.get(widget)
+            if canvas is not None:
+                up = event.num == 4 or (event.num != 5 and event.delta > 0)
+                canvas.yview_scroll(-3 if up else 3, 'units')
+                return 'break'
+            widget = widget.master
+
+    def preferences(self):
+        dialog = ctk.CTkToplevel(self.root, fg_color=self.bg)
+        dialog.title(self.tr('Параметры', 'Preferences'))
+        dialog.transient(self.root)
+        panel = ctk.CTkFrame(dialog, fg_color='transparent')
+        panel.pack(fill='both', expand=True, padx=20, pady=20)
+        theme = tk.StringVar(value=self.theme)
+        lang = tk.StringVar(value=self.language)
+        for label, variable, options in ((self.tr('Тема', 'Theme'), theme, ('dark', 'light')),
+                                         (self.tr('Язык', 'Language'), lang, ('ru', 'en'))):
+            self.label(panel, label).pack(anchor='w')
+            self.menu(panel, variable, options).pack(fill='x', pady=(2, 10))
+        links = ctk.CTkFrame(panel, fg_color='transparent')
+        links.pack(fill='x', pady=8)
+        for label, url in LINKS.items():
+            self.button(links, label, lambda url=url: webbrowser.open(url)).pack(side='left', padx=3)
+
+        def save():
+            if not self.confirm_discard():
+                return
+            _write(PREFERENCES, json.dumps({'theme': theme.get(), 'language': lang.get()}, indent=2) + '\n')
+            current = self.tab_names.index(self.tabs.get())
+            self.theme, self.language = theme.get(), lang.get()
+            dialog.destroy()
+            self.build(current)
+
+        self.button(panel, self.tr('Сохранить', 'Save'), lambda: self.perform(save), primary=True).pack(anchor='e')
+
+    def control_page(self, page):
+        self.label(page, self.tr('Состояние Ады', 'Ada status'), muted=True).pack(anchor='w')
+        state = ctk.CTkFrame(page, fg_color='transparent')
+        state.pack(fill='x', pady=(7, 20))
+        self.state_dot = ctk.CTkLabel(state, text='', width=10, height=10, corner_radius=5)
+        self.state_dot.pack(side='left', padx=(0, 9))
+        self.process_status = self.label(state, '', size=30, bold=True)
+        self.process_status.pack(side='left')
+        buttons = ctk.CTkFrame(page, fg_color='transparent')
+        buttons.pack(anchor='w')
+        self.process_buttons = {}
+        for action, label in (('start', self.tr('▶ Запустить', '▶ Start')),
+                              ('stop', self.tr('■ Остановить', '■ Stop')),
+                              ('restart', self.tr('↻ Перезапустить', '↻ Restart'))):
+            button = self.button(buttons, label, lambda action=action: self.process_action(action),
+                                 primary=action == 'start')
+            button.pack(side='left', padx=(0, 8))
+            self.process_buttons[action] = button
+        self.render_state()
+
+    def process_action(self, action):
+        self.busy = True
+        self.tasks.put(action)
+        self.render_state()
+
+    def render_state(self):
+        text = self.tr(*STATES.get(self.state, STATES['starting']))
+        if self.state in ('failed', 'retry') and self.exit_code is not None:
+            text += f' · {self.tr("код выхода", "exit code")} {self.exit_code}'
+        self.process_status.configure(text=text)
+        colors = {'ready': '#69ad59', 'retry': '#ba8b37', 'starting': '#9e86db', 'failed': '#d5708e'}
+        self.state_dot.configure(fg_color=colors.get(self.state, self.muted))
+        states = {'start': ('stopped', 'failed'), 'stop': ('ready', 'starting', 'retry'),
+                  'restart': ('ready', 'starting', 'retry', 'failed')}
+        for action, button in self.process_buttons.items():
+            button.configure(state='normal' if not self.busy and self.state in states[action] else 'disabled')
+
+    def scroller(self, page):
+        frame = ctk.CTkFrame(page, fg_color='transparent')
+        canvas = tk.Canvas(frame, bg=self.bg, highlightthickness=0, yscrollincrement=16)
+        self.scroll_canvases[frame] = canvas
+        bar = ctk.CTkScrollbar(frame, orientation='vertical', command=canvas.yview,
+                               button_color=self.muted, button_hover_color=LILAC)
+        body = ctk.CTkFrame(canvas, fg_color=self.bg)
+        window = canvas.create_window((0, 0), window=body, anchor='nw')
+        body.bind('<Configure>', lambda _e: canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>', lambda event: canvas.itemconfigure(window, width=event.width))
+        canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side='left', fill='both', expand=True)
+        bar.pack(side='right', fill='y')
+        frame.pack(fill='both', expand=True)
+        return body
+
+    def config_page(self, page):
+        toolbar = ctk.CTkFrame(page, fg_color='transparent')
+        toolbar.pack(fill='x', pady=(0, 12))
+        self.button(toolbar, self.tr('Сохранить', 'Save'), lambda: self.perform(self.save_config), primary=True).pack(side='left')
+        self.button(toolbar, self.tr('Перечитать', 'Reload'), self.reload_config).pack(side='left', padx=8)
+        self.config_body = self.scroller(page)
+        self.config_filter = tk.StringVar()
+        self.label(toolbar, self.tr('Поиск', 'Search'), muted=True).pack(side='left', padx=(12, 6))
+        self.entry(toolbar, self.config_filter).pack(side='left', fill='x', expand=True)
+        self.config_filter.trace_add('write', self.filter_settings)
+        self.config_fields()
+
+    def entry(self, parent, variable):
+        return ctk.CTkEntry(parent, textvariable=variable, fg_color=self.surface, text_color=self.fg,
+                            border_color=self.line, border_width=1, corner_radius=10, height=34)
+
+    def config_fields(self):
+        for child in self.config_body.winfo_children():
+            child.destroy()
+        self.fields = {}
+        self.setting_widgets = {}
+        self.config_flags = {}
+        body = self.config_body
+        body.columnconfigure(1, weight=1)
+        self.label(body, self.tr('Модули', 'Modules'), size=19, bold=True).grid(row=0, column=0, sticky='w')
+        row = 1
+        for name in sorted(self.config['modules']):
+            if not (MODULES_DIR / name / '__init__.py').is_file():
+                continue
+            value = tk.BooleanVar(value=self.config['modules'][name])
+            self.config_flags[name] = value
+            self.switch(body, value, name, lambda name=name, value=value: self.toggle(name, value.get())).grid(row=row, column=0, sticky='w', pady=2)
+            row += 1
+        self.label(body, self.tr('Настройки', 'Settings'), size=19, bold=True).grid(row=row, column=0, sticky='w', pady=(14, 4))
+        for row, (key, value) in enumerate(self.config['settings'].items(), row + 1):
+            label = self.label(body, key)
+            label.grid(row=row, column=0, sticky='w', padx=(0, 18), pady=3)
+            if isinstance(value, bool):
+                field = tk.BooleanVar(value=value)
+                widget = self.switch(body, field)
+            else:
+                field = tk.StringVar(value=', '.join(value) if isinstance(value, list) else value)
+                widget = self.entry(body, field)
+            self.fields[key] = (field, field.get())
+            widget.grid(row=row, column=1, sticky='w' if isinstance(value, bool) else 'ew', padx=(0, 12), pady=3)
+            self.setting_widgets[key] = (label, widget)
+        self.filter_settings()
+
+    def filter_settings(self, *_):
+        query = self.config_filter.get().strip().casefold()
+        for key, widgets in self.setting_widgets.items():
+            for widget in widgets:
+                if query in key.casefold():
+                    widget.grid()
+                else:
+                    widget.grid_remove()
+
+    def save_config(self):
+        changes = {}
+        for key, (field, initial) in self.fields.items():
+            value = field.get()
+            if value == initial:
+                continue
+            old = self.config['settings'][key]
+            try:
+                changes[key] = ([s.strip() for s in value.split(',') if s.strip()]
+                                if isinstance(old, list) else type(old)(value))
+            except ValueError as exc:
+                raise ValueError(f'{key}: {exc}') from exc
+        self.config = refresh({'settings': changes})
+        self.config_fields()
+        self.module_cards()
+        self.saved()
+
+    def reload_config(self):
+        if self.config_dirty() and not self.discard():
+            return
+        def reload():
+            self.config = refresh()
+            self.config_fields()
+            self.module_cards()
+        self.perform(reload)
+
+    def toggle(self, name, enabled):
+        try:
+            result = refresh({'modules': {name: enabled}})
+            self.config['modules'] = result['modules']
+            self.saved()
+        except Exception as exc:
+            self.error(str(exc))
+        for flags in (self.config_flags, self.card_flags):
+            if name in flags:
+                flags[name].set(self.config['modules'][name])
+
+    def text_area(self, page, **options):
+        text = ctk.CTkTextbox(page, fg_color=self.surface, text_color=self.fg, padx=8, pady=6,
+                              corner_radius=16, border_width=1, border_color=self.line,
+                              scrollbar_button_color=self.muted, scrollbar_button_hover_color=LILAC,
+                              font=('Consolas', 15), wrap='none', undo=True, **options)
+        text.pack(fill='both', expand=True)
+        return text
+
+    def env_page(self, page):
+        toolbar = ctk.CTkFrame(page, fg_color='transparent')
+        toolbar.pack(fill='x', pady=(0, 10))
+        self.reveal = self.button(toolbar, self.tr('Показать .env', 'Show .env'), self.toggle_env)
+        self.reveal.pack(side='left')
+        self.env_save = self.button(toolbar, self.tr('Сохранить', 'Save'), lambda: self.perform(self.save_env),
+                                    primary=True, state='disabled')
+        self.env_save.pack(side='left', padx=8)
+        self.env_text = self.text_area(page, state='disabled')
+        self.env_original = None
+
+    def toggle_env(self):
+        if self.env_original is not None and self.env_dirty() and not self.discard():
+            return
+        def toggle():
+            opening = self.env_original is None
+            original = ENV_FILE.read_text('utf-8') if opening else None
+            self.env_text.configure(state='normal')
+            self.env_text.delete('1.0', 'end')
+            self.env_text.insert('1.0', original or '')
+            self.env_text.edit_reset()
+            self.env_text.configure(state='normal' if opening else 'disabled')
+            self.env_save.configure(state='normal' if opening else 'disabled')
+            self.reveal.configure(text=self.tr('Скрыть .env', 'Hide .env') if opening else self.tr('Показать .env', 'Show .env'))
+            self.env_original = original
+        self.perform(toggle)
+
+    def save_env(self):
+        value = self.env_text.get('1.0', 'end-1c')
+        save_env(value, self.env_original)
+        self.env_original = value
+        self.saved()
+
+    def logs_page(self, page):
+        bar = ctk.CTkFrame(page, fg_color='transparent')
+        bar.pack(fill='x', pady=(0, 10))
+        self.log_filter = tk.StringVar(value='ALL')
+        picker = self.menu(bar, self.log_filter, ('ALL', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL', 'STDERR'),
+                           width=120, command=lambda _level: self.render_logs())
+        picker.pack(side='left')
+        self.button(bar, self.tr('Очистить вид', 'Clear view'), self.clear_logs).pack(side='left', padx=8)
+        self.logs = self.text_area(page, state='disabled')
+        self.logs.tag_config('WARNING', foreground='#886319' if self.theme == 'light' else '#f0c46b')
+        for level in ('ERROR', 'CRITICAL', 'STDERR'):
+            self.logs.tag_config(level, foreground='#aa3d61' if self.theme == 'light' else PINK)
+        self.render_logs()
+
+    def clear_logs(self):
+        self.log_rows.clear()
+        self.render_logs()
+
+    def render_logs(self):
+        follow = self.logs.yview()[1] >= 0.99
+        position = self.logs.yview()[0]
+        self.logs.configure(state='normal')
+        self.logs.delete('1.0', 'end')
+        selected = self.log_filter.get()
+        for level, line in self.log_rows:
+            if selected in ('ALL', level):
+                self.logs.insert('end', line + '\n', level)
+        self.logs.configure(state='disabled')
+        self.logs.see('end') if follow else self.logs.yview_moveto(position)
+
+    def modules_page(self, page):
+        self.button(page, self.tr('↻ Обновить каталог GitHub', '↻ Refresh GitHub catalog'),
+                    lambda: self.download('catalog', module_catalog.catalog)).pack(anchor='w', pady=(0, 10))
+        self.module_body = self.scroller(page)
+        self.module_cards()
+
+    def module_cards(self):
+        for child in self.module_body.winfo_children():
+            child.destroy()
+        self.card_flags = {}
+        installed = {name for name in self.config['modules'] if (MODULES_DIR / name / '__init__.py').is_file()}
+        if not (installed or self.catalog):
+            self.label(self.module_body, self.tr('Нет модулей', 'No modules'), muted=True).pack(anchor='w')
+        for name in sorted(installed | self.catalog.keys()):
+            row = ctk.CTkFrame(self.module_body, fg_color=self.surface, border_color=self.line,
+                               border_width=1, corner_radius=22)
+            row.pack(fill='x', pady=(0, 6), padx=(0, 12))
+            metadata = self.catalog.get(name, {})
+            row.columnconfigure(0, weight=1)
+            title = self.label(row, metadata.get('title') or name, size=16, bold=True, wraplength=460, justify='left')
+            title.grid(row=0, column=0, sticky='w', padx=(16, 8), pady=10)
+            if name in installed:
+                value = tk.BooleanVar(value=self.config['modules'][name])
+                self.card_flags[name] = value
+                control = self.switch(row, value, self.tr('Включён', 'Enabled'),
+                                      lambda name=name, value=value: self.toggle(name, value.get()))
+            else:
+                control = self.button(row, self.tr('↓ Установить', '↓ Install'), lambda name=name: self.install(name))
+            control.grid(row=0, column=1, sticky='e', padx=(0, 16), pady=10)
+            description = metadata.get('description', '')
+            if description:
+                self.label(row, description, muted=True, wraplength=475, justify='left').grid(
+                    row=1, column=0, columnspan=2, sticky='w', padx=16, pady=(0, 10))
+
+    def install(self, name):
+        if messagebox.askyesno('GitHub', self.tr(f'Установить {name} из релиза автора?', f'Install {name} from the author’s release?'), parent=self.root):
+            self.download('installed', lambda: module_catalog.install(name, self.catalog[name]))
+
+    def download(self, kind, function):
+        if self.catalog_busy:
+            return
+        self.catalog_busy = True
+        self.status.set(self.tr('Загрузка с GitHub…', 'Downloading from GitHub…'))
+        def run():
+            try:
+                self.results.put((kind, function()))
+            except Exception as exc:
+                self.results.put(('download_error', str(exc)))
+        self.downloads.submit(run)
+
+    def config_dirty(self):
+        return any(field.get() != original for field, original in self.fields.values())
+
+    def env_dirty(self):
+        return self.env_original is not None and self.env_text.get('1.0', 'end-1c') != self.env_original
+
+    def discard(self):
+        return messagebox.askyesno('Ada Desktop', self.tr('Сбросить несохранённые изменения?', 'Discard unsaved changes?'), parent=self.root)
+
+    def confirm_discard(self):
+        return not (self.env_dirty() or self.config_dirty()) or self.discard()
+
+    def saved(self):
+        self.status.set(self.tr('Сохранено. Настройки процесса вступят в силу после перезапуска.',
+                                'Saved. Process settings apply after restart.'))
+
+    def error(self, text):
+        messagebox.showerror('Ada Desktop', text, parent=self.root)
+
+    def perform(self, function):
+        try:
+            function()
+        except Exception as exc:
+            self.error(str(exc))
+
+    def tick(self):
+        while not self.results.empty():
+            kind, value = self.results.get_nowait()
+            if kind == 'state':
+                self.state, self.exit_code, finished = value
+                if finished and not self.closing:
+                    self.busy = False
+                self.render_state()
+            elif kind == 'closed':
+                if self.closing:
+                    self.root.destroy()
+                    return
+                self.busy = True
+                self.render_state()
+                self.status.set(self.tr('Супервизор остановлен', 'Supervisor stopped'))
+            elif kind in ('catalog', 'installed', 'download_error'):
+                self.catalog_busy = False
+                self.status.set('')
+                if kind == 'catalog':
+                    self.catalog = value
+                    self.module_cards()
+                elif kind == 'installed':
+                    self.perform(self.add_installed)
+                else:
+                    self.error(value)
+            elif kind == 'error':
+                self.error(value)
+        try:
+            rows = self.log_tail.read() + self.output_tail.read()
+            if rows:
+                self.log_rows = (self.log_rows + rows)[-1500:]
+                self.render_logs()
+        except OSError as exc:
+            self.status.set(str(exc))
+        self.root.after(350, self.tick)
+
+    def add_installed(self):
+        drafts = {key: field.get() for key, (field, initial) in self.fields.items() if field.get() != initial}
+        self.config = refresh()
+        self.config_fields()
+        for key, value in drafts.items():
+            self.fields[key][0].set(value)
+        self.module_cards()
+        self.status.set(self.tr('Модуль установлен и выключен.', 'Module installed and disabled.'))
+
+    def close(self):
+        if self.closing or not self.confirm_discard():
+            return
+        if self.catalog_busy:
+            self.status.set(self.tr('Дождись завершения загрузки.', 'Wait for the download to finish.'))
+            return
+        self.downloads.shutdown(wait=False, cancel_futures=True)
+        self.closing = True
+        self.busy = True
+        self.render_state()
+        if not self.worker_thread.is_alive():
+            self.root.destroy()
+            return
+        self.tasks.put('close')
+        self.status.set(self.tr('Остановка Ады…', 'Stopping Ada…'))
+
+
+def main():
+    root = ctk.CTk()
+    try:
+        with instance_lock(DATA_DIR / 'launcher.lock'):
+            Launcher(root)
+            root.mainloop()
+    except InstanceRunning:
+        messagebox.showinfo('Ada Desktop', 'Лаунчер уже открыт. / Launcher is already open.', parent=root)
+        root.destroy()
+    except Exception as exc:
+        messagebox.showerror('Ada Desktop', str(exc), parent=root)
+        root.destroy()
+
+
+if __name__ == '__main__':
+    if getattr(sys, 'frozen', False) and sys.argv[1:] == ['--ada-worker']:
+        import traceback
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        with (LOGS_DIR / 'launcher-worker.log').open('a', encoding='utf-8', buffering=1) as error_log:
+            sys.stderr = error_log
+            try:
+                runpy.run_module('main', run_name='__main__')
+            except Exception:
+                traceback.print_exc()
+                raise SystemExit(1) from None
+    else:
+        main()

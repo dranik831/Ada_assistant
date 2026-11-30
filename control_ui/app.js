@@ -176,9 +176,33 @@ function editor() {
       await show(cmd.value);
     }, "primary")), output);
 }
+async function configuration() {
+  const run = epoch;
+  const config = await api("config");
+  if (run !== epoch) return;
+  for (const [group, title] of [["modules", "Модули"], ["settings", "Настройки"]]) {
+    heading(title);
+    const grid = el("div", undefined, "grid");
+    const changes = {};
+    for (const [key, value] of Object.entries(config[group])) {
+      const type = typeof value;
+      const [label, input] = field(key, type === "boolean" ? "checkbox" : type === "number" ? "number" : "text", Array.isArray(value) ? value.join(", ") : value);
+      if (type === "boolean") input.checked = value;
+      input.oninput = () => {
+        changes[key] = type === "boolean" ? input.checked : type === "number" ? input.valueAsNumber : Array.isArray(value) ? input.value.split(",").map(item => item.trim()).filter(Boolean) : input.value;
+      };
+      grid.append(label);
+    }
+    panel.append(grid, actions(button(`Сохранить: ${title}`, async () => {
+      await api("config", {[group]: changes});
+      await open("config");
+      notice("Сохранено. Изменения применятся после перезапуска.");
+    })));
+  }
+}
 const views = [["control","Управление",control],["mood","Настроение",mood],["prompt","Промпт",prompt],["memory","Память",memory],["logs","Логи",logs],["edit","Ещё",editor],["env",".env",settings]];
 function tabs() {
-  $("tabs").replaceChildren(...views.filter(([key]) => key !== "env" || owner).map(([key, title]) => {
+  $("tabs").replaceChildren(...views.filter(([key]) => !["config", "env"].includes(key) || owner).map(([key, title]) => {
     const b = button(title, () => open(key)); b.setAttribute("aria-current", String(current === key)); return b;
   }));
 }
@@ -197,4 +221,5 @@ async function init() {
     catch (err) { notice(err.message); }
   }, 3500);
 }
+views.push(["config", "Настройки", configuration]);
 void init();
