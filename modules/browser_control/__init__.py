@@ -26,11 +26,17 @@ class BrowserSession:
         self.lock = asyncio.Lock()
 
     async def start(self):
+        import os
+        import sys
+
         if self.page is not None and not self.page.is_closed():
             return self.page
         await self._close()
         from playwright.async_api import async_playwright
 
+        if getattr(sys, 'frozen', False) and sys.platform == 'win32':
+            cache = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData' / 'Local'))
+            os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH', str(cache / 'ms-playwright'))
         self.profile.mkdir(parents=True, exist_ok=True)
         self.playwright = await async_playwright().start()
         try:
