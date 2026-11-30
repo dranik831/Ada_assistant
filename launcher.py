@@ -103,6 +103,7 @@ class Launcher:
         status = self.status.get() if hasattr(self, 'status') else ''
         for child in self.root.winfo_children():
             child.destroy()
+        self.scroll_canvases = {}
         # Dranik Studio's CSS palette, with local system fonts for offline use.
         self.bg, self.surface, self.fg, self.muted, self.line = (
             ('#16161c', '#1e1e26', '#f1f0ec', '#a0a0ab', '#2b2b35') if dark else
@@ -151,6 +152,9 @@ class Launcher:
         self.tabs.set(self.tab_names[selected])
         self.root.bind('<Control-Tab>', lambda _event: self.cycle_tab(1))
         self.root.bind('<Control-Shift-Tab>', lambda _event: self.cycle_tab(-1))
+        self.root.bind('<MouseWheel>', self.scroll_panel)
+        self.root.bind('<Button-4>', self.scroll_panel)
+        self.root.bind('<Button-5>', self.scroll_panel)
 
     def cycle_tab(self, step):
         index = self.tab_names.index(self.tabs.get())
@@ -184,8 +188,13 @@ class Launcher:
     def scroll_panel(self, event):
         widget = event.widget
         while widget is not None:
-            if isinstance(widget, tk.Canvas):
-                widget.yview_scroll(-1 if event.delta > 0 else 1, 'units')
+            if isinstance(widget, ctk.CTkScrollbar) and event.num not in (4, 5):
+                # CustomTkinter already forwards MouseWheel on the scrollbar.
+                return
+            canvas = self.scroll_canvases.get(widget)
+            if canvas is not None:
+                up = event.num == 4 or (event.num != 5 and event.delta > 0)
+                canvas.yview_scroll(-3 if up else 3, 'units')
                 return 'break'
             widget = widget.master
 
@@ -256,7 +265,8 @@ class Launcher:
 
     def scroller(self, page):
         frame = ctk.CTkFrame(page, fg_color='transparent')
-        canvas = tk.Canvas(frame, bg=self.bg, highlightthickness=0)
+        canvas = tk.Canvas(frame, bg=self.bg, highlightthickness=0, yscrollincrement=16)
+        self.scroll_canvases[frame] = canvas
         bar = ctk.CTkScrollbar(frame, orientation='vertical', command=canvas.yview,
                                button_color=self.muted, button_hover_color=LILAC)
         body = ctk.CTkFrame(canvas, fg_color=self.bg)
@@ -267,7 +277,6 @@ class Launcher:
         canvas.pack(side='left', fill='both', expand=True)
         bar.pack(side='right', fill='y')
         frame.pack(fill='both', expand=True)
-        self.root.bind('<MouseWheel>', self.scroll_panel)
         return body
 
     def config_page(self, page):

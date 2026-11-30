@@ -79,6 +79,26 @@ def exercise_ui(package, digest):
     assert app.tabs.get() == 'Modules'
     assert ctk.get_appearance_mode() == 'Light'
 
+    app.catalog = {f'example_{i}': {} for i in range(30)}
+    app.module_cards()
+    root.deiconify()
+    root.update()
+    canvas = app.module_body.master
+    scrollbar = next(child for child in canvas.master.winfo_children() if isinstance(child, ctk.CTkScrollbar))
+    card = app.module_body.winfo_children()[0]
+    switch = next(child for child in card.winfo_children() if isinstance(child, ctk.CTkSwitch))
+    label = next(child for child in card.winfo_children() if isinstance(child, ctk.CTkLabel))
+    for target in (label.winfo_children()[-1], card.winfo_children()[0],
+                   switch.winfo_children()[0], scrollbar.winfo_children()[0]):
+        canvas.yview_moveto(0)
+        root.update_idletasks()
+        before = canvas.canvasy(0)
+        target.event_generate('<MouseWheel>', delta=-120)
+        assert canvas.canvasy(0) - before == 48, str(target)
+        target.event_generate('<MouseWheel>', delta=120)
+        assert canvas.canvasy(0) == before, str(target)
+    root.withdraw()
+
     def wait_for(state):
         deadline = time.monotonic() + 10
         while (app.state != state or app.busy) and time.monotonic() < deadline:
