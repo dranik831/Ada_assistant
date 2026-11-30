@@ -47,13 +47,13 @@ asyncio.run(main())
 
 def exercise_ui(package, digest):
     import time
-    import tkinter as tk
+    import customtkinter as ctk
     import module_catalog
     from launcher import Launcher
     from settings_store import BASE_DIR, ENV_FILE, refresh
 
     module_catalog.download = lambda asset, limit: package
-    root = tk.Tk()
+    root = ctk.CTk()
     root.withdraw()
     app = Launcher(root)
     app.toggle_env()
@@ -70,11 +70,14 @@ def exercise_ui(package, digest):
     module_catalog.install('demo', {'asset': 'demo.zip', 'sha256': digest})
     app.add_installed()
     assert not app.card_flags['demo'].get()
-    app.toggle('demo', True)
+    card = app.module_body.winfo_children()[0]
+    switch = next(child for child in card.winfo_children() if isinstance(child, ctk.CTkSwitch))
+    switch.toggle()
     assert app.config_flags['demo'].get() and app.card_flags['demo'].get() and refresh()['modules']['demo']
     app.theme, app.language = 'light', 'en'
     app.build(4)
-    assert app.tabs.tab(4, 'text') == 'Modules'
+    assert app.tabs.get() == 'Modules'
+    assert ctk.get_appearance_mode() == 'Light'
 
     def wait_for(state):
         deadline = time.monotonic() + 10

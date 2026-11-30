@@ -8,7 +8,9 @@ import tkinter as tk
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import messagebox
+
+import customtkinter as ctk
 
 import module_catalog
 from control_bot import LogTail
@@ -17,6 +19,8 @@ from process_lock import InstanceRunning, instance_lock
 from settings_store import CONFIG_DIR, DATA_DIR, ENV_FILE, LOGS_DIR, MODULES_DIR, _write, refresh, save_env
 
 PREFERENCES = CONFIG_DIR / 'launcher.json'
+PINK, LILAC, GREEN = '#f5a8c7', '#b9ace9', '#a9e39a'
+INK = '#1b1b22'
 LINKS = {'GitHub': 'https://github.com/dranik831', 'Сайт / Website': 'https://dranik-games.runs-on.dev',
          'Telegram': 'https://t.me/dranik_games'}
 STATES = {
@@ -94,54 +98,30 @@ class Launcher:
             self.results.put(('closed', None))
 
     def build(self, selected=0):
+        dark = self.theme != 'light'
+        ctk.set_appearance_mode('dark' if dark else 'light')
         status = self.status.get() if hasattr(self, 'status') else ''
         for child in self.root.winfo_children():
             child.destroy()
-        dark = self.theme != 'light'
         # Dranik Studio's CSS palette, with local system fonts for offline use.
         self.bg, self.surface, self.fg, self.muted, self.line = (
             ('#16161c', '#1e1e26', '#f1f0ec', '#a0a0ab', '#2b2b35') if dark else
             ('#faf9f7', '#ffffff', '#1b1b22', '#71717c', '#eae8e3'))
-        pink, lilac, green = '#f5a8c7', '#b9ace9', '#a9e39a'
-        hover = '#32303c' if dark else '#f1ecf7'
-        self.root.configure(bg=self.bg)
-        style = ttk.Style(self.root)
-        style.theme_use('clam')
-        style.configure('.', background=self.bg, foreground=self.fg, font=('Segoe UI', 10),
-                        fieldbackground=self.surface, bordercolor=self.line,
-                        lightcolor=self.line, darkcolor=self.line, selectbackground=lilac,
-                        selectforeground='#1b1b22', insertcolor=self.fg, focuscolor=lilac)
-        style.configure('TButton', padding=(14, 8), background=self.surface, borderwidth=1)
-        style.map('TButton', background=[('disabled', self.bg), ('active', hover)],
-                  foreground=[('disabled', self.muted)])
-        style.configure('Primary.TButton', background=lilac, foreground='#1b1b22', bordercolor=lilac)
-        style.map('Primary.TButton', background=[('disabled', self.bg), ('active', pink)])
-        style.configure('TCheckbutton', indicatorbackground=self.surface, indicatorforeground='#1b1b22')
-        style.map('TCheckbutton', background=[('active', hover)],
-                  indicatorbackground=[('selected', lilac)])
-        style.configure('TNotebook', borderwidth=0, tabmargins=(0, 0, 0, 8))
-        style.configure('TNotebook.Tab', padding=(16, 9), borderwidth=0, background=self.bg, foreground=self.muted)
-        style.map('TNotebook.Tab', background=[('selected', lilac), ('active', hover)],
-                  foreground=[('selected', '#1b1b22'), ('active', self.fg)])
-        style.configure('Title.TLabel', font=('Segoe UI Semibold', 24))
-        style.configure('Heading.TLabel', font=('Segoe UI Semibold', 14))
-        style.configure('Muted.TLabel', foreground=self.muted)
-        style.configure('Card.TFrame', background=self.surface, borderwidth=1, relief='solid')
-        style.configure('Card.TLabel', background=self.surface, font=('Segoe UI Semibold', 12))
-        style.configure('CardMeta.TLabel', background=self.surface, foreground=self.muted)
-        style.configure('Card.TCheckbutton', background=self.surface)
-        header = ttk.Frame(self.root, padding=(24, 14))
-        header.pack(fill='x')
-        tk.Label(header, text='A', bg=lilac, fg='#1b1b22', font=('Segoe UI Semibold', 15), width=2).pack(side='left')
-        ttk.Label(header, text='ada.desktop', style='Heading.TLabel').pack(side='left', padx=(10, 13))
-        ttk.Label(header, text='dranik.studio', style='Muted.TLabel').pack(side='left')
-        ttk.Button(header, text='⚙ ' + self.tr('Параметры', 'Preferences'), command=self.preferences).pack(side='right')
+        self.hover = '#32303c' if dark else '#f1ecf7'
+        self.root.configure(fg_color=self.bg)
+        header = ctk.CTkFrame(self.root, fg_color='transparent')
+        header.pack(fill='x', padx=24, pady=14)
+        ctk.CTkLabel(header, text='A', width=34, height=34, corner_radius=9, fg_color=LILAC,
+                     text_color=INK, font=('Segoe UI', 19, 'bold')).pack(side='left')
+        self.label(header, 'ada.desktop', size=19, bold=True).pack(side='left', padx=(10, 13))
+        self.label(header, 'dranik.studio', muted=True).pack(side='left')
+        self.button(header, '⚙ ' + self.tr('Параметры', 'Preferences'), self.preferences).pack(side='right')
         accent = tk.Canvas(self.root, height=3, highlightthickness=0, bg=self.bg)
         accent.pack(fill='x', padx=24, pady=(0, 16))
 
         def draw_accent(event):
             accent.delete('all')
-            stops = [accent.winfo_rgb(color) for color in (pink, lilac, green)]
+            stops = [accent.winfo_rgb(color) for color in (PINK, LILAC, GREEN)]
             for index in range(96):
                 segment, step = divmod(index, 48)
                 rgb = tuple(round((a + (b - a) * step / 47) / 257)
@@ -150,24 +130,59 @@ class Launcher:
                                         width=0, fill='#%02x%02x%02x' % rgb)
 
         accent.bind('<Configure>', draw_accent)
-        self.tabs = ttk.Notebook(self.root)
-        self.tabs.pack(fill='both', expand=True, padx=22, pady=(0, 10))
+        self.tabs = ctk.CTkTabview(self.root, fg_color=self.bg, anchor='nw', text_color=self.fg,
+                                   segmented_button_fg_color=self.surface,
+                                   segmented_button_selected_color=self.hover,
+                                   segmented_button_selected_hover_color=self.hover,
+                                   segmented_button_unselected_color=self.surface,
+                                   segmented_button_unselected_hover_color=self.hover)
+        self.tabs.pack(fill='both', expand=True, padx=24, pady=(0, 10))
         self.status = tk.StringVar(value=status)
-        ttk.Label(self.root, textvariable=self.status, style='Muted.TLabel', padding=(22, 4, 22, 10)).pack(fill='x')
-        for title, build in ((self.tr('Управление', 'Control'), self.control_page),
-                             (self.tr('Конфиг', 'Configuration'), self.config_page),
-                             ('.env', self.env_page), (self.tr('Логи', 'Logs'), self.logs_page),
-                             (self.tr('Модули', 'Modules'), self.modules_page)):
-            page = ttk.Frame(self.tabs, padding=16)
-            self.tabs.add(page, text=title)
+        self.label(self.root, '', textvariable=self.status, muted=True, anchor='w').pack(fill='x', padx=24, pady=(0, 8))
+        pages = ((self.tr('Управление', 'Control'), self.control_page),
+                 (self.tr('Конфиг', 'Configuration'), self.config_page),
+                 ('.env', self.env_page), (self.tr('Логи', 'Logs'), self.logs_page),
+                 (self.tr('Модули', 'Modules'), self.modules_page))
+        self.tab_names = [title for title, _ in pages]
+        for title, build in pages:
+            page = ctk.CTkFrame(self.tabs.add(title), fg_color='transparent')
+            page.pack(fill='both', expand=True, pady=(12, 0))
             build(page)
-        self.tabs.select(selected)
-        self.root.bind_all('<MouseWheel>', self.scroll_panel)
+        self.tabs.set(self.tab_names[selected])
+        self.root.bind('<Control-Tab>', lambda _event: self.cycle_tab(1))
+        self.root.bind('<Control-Shift-Tab>', lambda _event: self.cycle_tab(-1))
+
+    def cycle_tab(self, step):
+        index = self.tab_names.index(self.tabs.get())
+        self.tabs.set(self.tab_names[(index + step) % len(self.tab_names)])
+
+    def label(self, parent, text, *, size=14, bold=False, muted=False, **options):
+        return ctk.CTkLabel(parent, text=text, text_color=self.muted if muted else self.fg,
+                            font=('Segoe UI', size, 'bold' if bold else 'normal'), **options)
+
+    def button(self, parent, text, command, *, primary=False, **options):
+        return ctk.CTkButton(parent, text=text, command=command, width=0, height=36, corner_radius=13,
+                             border_width=0 if primary else 1, border_color=self.line,
+                             fg_color=LILAC if primary else self.surface,
+                             hover_color=PINK if primary else self.hover,
+                             text_color=INK if primary else self.fg,
+                             text_color_disabled='#50475a' if primary else self.muted,
+                             font=('Segoe UI', 14, 'bold' if primary else 'normal'), **options)
+
+    def menu(self, parent, variable, values, **options):
+        return ctk.CTkOptionMenu(parent, variable=variable, values=list(values), fg_color=self.surface,
+                                 button_color=self.hover, button_hover_color=self.line, text_color=self.fg,
+                                 dropdown_fg_color=self.surface, dropdown_hover_color=self.hover,
+                                 dropdown_text_color=self.fg, height=34, corner_radius=10, **options)
+
+    def switch(self, parent, variable, text='', command=None):
+        return ctk.CTkSwitch(parent, text=text, variable=variable, command=command, width=42,
+                             switch_width=38, switch_height=20, text_color=self.fg,
+                             fg_color=self.muted, progress_color=LILAC,
+                             button_color='#ffffff', button_hover_color=PINK)
 
     def scroll_panel(self, event):
         widget = event.widget
-        if isinstance(widget, (tk.Text, ttk.Combobox)):
-            return
         while widget is not None:
             if isinstance(widget, tk.Canvas):
                 widget.yview_scroll(-1 if event.delta > 0 else 1, 'units')
@@ -175,49 +190,49 @@ class Launcher:
             widget = widget.master
 
     def preferences(self):
-        dialog = tk.Toplevel(self.root)
+        dialog = ctk.CTkToplevel(self.root, fg_color=self.bg)
         dialog.title(self.tr('Параметры', 'Preferences'))
         dialog.transient(self.root)
-        panel = ttk.Frame(dialog, padding=20)
-        panel.pack(fill='both', expand=True)
+        panel = ctk.CTkFrame(dialog, fg_color='transparent')
+        panel.pack(fill='both', expand=True, padx=20, pady=20)
         theme = tk.StringVar(value=self.theme)
         lang = tk.StringVar(value=self.language)
         for label, variable, options in ((self.tr('Тема', 'Theme'), theme, ('dark', 'light')),
                                          (self.tr('Язык', 'Language'), lang, ('ru', 'en'))):
-            ttk.Label(panel, text=label).pack(anchor='w')
-            ttk.Combobox(panel, state='readonly', textvariable=variable, values=options).pack(fill='x', pady=(2, 10))
-        links = ttk.Frame(panel)
+            self.label(panel, label).pack(anchor='w')
+            self.menu(panel, variable, options).pack(fill='x', pady=(2, 10))
+        links = ctk.CTkFrame(panel, fg_color='transparent')
         links.pack(fill='x', pady=8)
         for label, url in LINKS.items():
-            ttk.Button(links, text=label, command=lambda url=url: webbrowser.open(url)).pack(side='left', padx=3)
+            self.button(links, label, lambda url=url: webbrowser.open(url)).pack(side='left', padx=3)
 
         def save():
             if not self.confirm_discard():
                 return
             _write(PREFERENCES, json.dumps({'theme': theme.get(), 'language': lang.get()}, indent=2) + '\n')
-            current = self.tabs.index('current')
+            current = self.tab_names.index(self.tabs.get())
             self.theme, self.language = theme.get(), lang.get()
             dialog.destroy()
             self.build(current)
 
-        ttk.Button(panel, text=self.tr('Сохранить', 'Save'), command=lambda: self.perform(save)).pack(anchor='e')
+        self.button(panel, self.tr('Сохранить', 'Save'), lambda: self.perform(save), primary=True).pack(anchor='e')
 
     def control_page(self, page):
-        ttk.Label(page, text=self.tr('Состояние Ады', 'Ada status'), style='Muted.TLabel').pack(anchor='w')
-        state = ttk.Frame(page)
+        self.label(page, self.tr('Состояние Ады', 'Ada status'), muted=True).pack(anchor='w')
+        state = ctk.CTkFrame(page, fg_color='transparent')
         state.pack(fill='x', pady=(7, 20))
-        self.state_dot = tk.Canvas(state, width=16, height=16, bg=self.bg, highlightthickness=0)
+        self.state_dot = ctk.CTkLabel(state, text='', width=10, height=10, corner_radius=5)
         self.state_dot.pack(side='left', padx=(0, 9))
-        self.state_dot.create_oval(3, 3, 13, 13, width=0, tags='dot')
-        self.process_status = ttk.Label(state, style='Title.TLabel')
+        self.process_status = self.label(state, '', size=30, bold=True)
         self.process_status.pack(side='left')
-        buttons = ttk.Frame(page)
+        buttons = ctk.CTkFrame(page, fg_color='transparent')
         buttons.pack(anchor='w')
         self.process_buttons = {}
-        for action, label, style in (('start', self.tr('▶ Запустить', '▶ Start'), 'Primary.TButton'),
-                                     ('stop', self.tr('■ Остановить', '■ Stop'), 'TButton'),
-                                     ('restart', self.tr('↻ Перезапустить', '↻ Restart'), 'TButton')):
-            button = ttk.Button(buttons, text=label, style=style, command=lambda action=action: self.process_action(action))
+        for action, label in (('start', self.tr('▶ Запустить', '▶ Start')),
+                              ('stop', self.tr('■ Остановить', '■ Stop')),
+                              ('restart', self.tr('↻ Перезапустить', '↻ Restart'))):
+            button = self.button(buttons, label, lambda action=action: self.process_action(action),
+                                 primary=action == 'start')
             button.pack(side='left', padx=(0, 8))
             self.process_buttons[action] = button
         self.render_state()
@@ -233,17 +248,18 @@ class Launcher:
             text += f' · {self.tr("код выхода", "exit code")} {self.exit_code}'
         self.process_status.configure(text=text)
         colors = {'ready': '#69ad59', 'retry': '#ba8b37', 'starting': '#9e86db', 'failed': '#d5708e'}
-        self.state_dot.itemconfigure('dot', fill=colors.get(self.state, self.muted))
+        self.state_dot.configure(fg_color=colors.get(self.state, self.muted))
         states = {'start': ('stopped', 'failed'), 'stop': ('ready', 'starting', 'retry'),
                   'restart': ('ready', 'starting', 'retry', 'failed')}
         for action, button in self.process_buttons.items():
             button.configure(state='normal' if not self.busy and self.state in states[action] else 'disabled')
 
     def scroller(self, page):
-        frame = ttk.Frame(page)
+        frame = ctk.CTkFrame(page, fg_color='transparent')
         canvas = tk.Canvas(frame, bg=self.bg, highlightthickness=0)
-        bar = ttk.Scrollbar(frame, orient='vertical', command=canvas.yview)
-        body = ttk.Frame(canvas)
+        bar = ctk.CTkScrollbar(frame, orientation='vertical', command=canvas.yview,
+                               button_color=self.muted, button_hover_color=LILAC)
+        body = ctk.CTkFrame(canvas, fg_color=self.bg)
         window = canvas.create_window((0, 0), window=body, anchor='nw')
         body.bind('<Configure>', lambda _e: canvas.configure(scrollregion=canvas.bbox('all')))
         canvas.bind('<Configure>', lambda event: canvas.itemconfigure(window, width=event.width))
@@ -251,20 +267,24 @@ class Launcher:
         canvas.pack(side='left', fill='both', expand=True)
         bar.pack(side='right', fill='y')
         frame.pack(fill='both', expand=True)
+        self.root.bind('<MouseWheel>', self.scroll_panel)
         return body
 
     def config_page(self, page):
-        toolbar = ttk.Frame(page)
+        toolbar = ctk.CTkFrame(page, fg_color='transparent')
         toolbar.pack(fill='x', pady=(0, 12))
-        ttk.Button(toolbar, text=self.tr('Сохранить', 'Save'), style='Primary.TButton',
-                   command=lambda: self.perform(self.save_config)).pack(side='left')
-        ttk.Button(toolbar, text=self.tr('Перечитать', 'Reload'), command=self.reload_config).pack(side='left', padx=8)
+        self.button(toolbar, self.tr('Сохранить', 'Save'), lambda: self.perform(self.save_config), primary=True).pack(side='left')
+        self.button(toolbar, self.tr('Перечитать', 'Reload'), self.reload_config).pack(side='left', padx=8)
         self.config_body = self.scroller(page)
         self.config_filter = tk.StringVar()
-        ttk.Label(toolbar, text=self.tr('Поиск', 'Search')).pack(side='left', padx=(12, 6))
-        ttk.Entry(toolbar, textvariable=self.config_filter).pack(side='left', fill='x', expand=True)
+        self.label(toolbar, self.tr('Поиск', 'Search'), muted=True).pack(side='left', padx=(12, 6))
+        self.entry(toolbar, self.config_filter).pack(side='left', fill='x', expand=True)
         self.config_filter.trace_add('write', self.filter_settings)
         self.config_fields()
+
+    def entry(self, parent, variable):
+        return ctk.CTkEntry(parent, textvariable=variable, fg_color=self.surface, text_color=self.fg,
+                            border_color=self.line, border_width=1, corner_radius=10, height=34)
 
     def config_fields(self):
         for child in self.config_body.winfo_children():
@@ -274,28 +294,27 @@ class Launcher:
         self.config_flags = {}
         body = self.config_body
         body.columnconfigure(1, weight=1)
-        ttk.Label(body, text=self.tr('Модули', 'Modules'), style='Heading.TLabel').grid(row=0, column=0, sticky='w')
+        self.label(body, self.tr('Модули', 'Modules'), size=19, bold=True).grid(row=0, column=0, sticky='w')
         row = 1
         for name in sorted(self.config['modules']):
             if not (MODULES_DIR / name / '__init__.py').is_file():
                 continue
             value = tk.BooleanVar(value=self.config['modules'][name])
             self.config_flags[name] = value
-            ttk.Checkbutton(body, text=name, variable=value,
-                            command=lambda name=name, value=value: self.toggle(name, value.get())).grid(row=row, column=0, sticky='w')
+            self.switch(body, value, name, lambda name=name, value=value: self.toggle(name, value.get())).grid(row=row, column=0, sticky='w', pady=2)
             row += 1
-        ttk.Label(body, text=self.tr('Настройки', 'Settings'), style='Heading.TLabel').grid(row=row, column=0, sticky='w', pady=(14, 4))
+        self.label(body, self.tr('Настройки', 'Settings'), size=19, bold=True).grid(row=row, column=0, sticky='w', pady=(14, 4))
         for row, (key, value) in enumerate(self.config['settings'].items(), row + 1):
-            label = ttk.Label(body, text=key)
+            label = self.label(body, key)
             label.grid(row=row, column=0, sticky='w', padx=(0, 18), pady=3)
             if isinstance(value, bool):
                 field = tk.BooleanVar(value=value)
-                widget = ttk.Checkbutton(body, variable=field)
+                widget = self.switch(body, field)
             else:
                 field = tk.StringVar(value=', '.join(value) if isinstance(value, list) else value)
-                widget = ttk.Entry(body, textvariable=field)
+                widget = self.entry(body, field)
             self.fields[key] = (field, field.get())
-            widget.grid(row=row, column=1, sticky='ew', padx=(0, 12), pady=3)
+            widget.grid(row=row, column=1, sticky='w' if isinstance(value, bool) else 'ew', padx=(0, 12), pady=3)
             self.setting_widgets[key] = (label, widget)
         self.filter_settings()
 
@@ -346,29 +365,20 @@ class Launcher:
                 flags[name].set(self.config['modules'][name])
 
     def text_area(self, page, **options):
-        area = ttk.Frame(page)
-        area.pack(fill='both', expand=True)
-        text = tk.Text(area, bg=self.surface, fg=self.fg, insertbackground=self.fg,
-                       selectbackground='#b9ace9', selectforeground='#1b1b22', padx=12, pady=10,
-                       highlightthickness=1, highlightbackground=self.line, highlightcolor='#b9ace9',
-                       font=('Consolas', 11), wrap='none', undo=True, relief='flat', **options)
-        vertical = ttk.Scrollbar(area, command=text.yview)
-        horizontal = ttk.Scrollbar(area, orient='horizontal', command=text.xview)
-        text.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
-        text.grid(row=0, column=0, sticky='nsew')
-        vertical.grid(row=0, column=1, sticky='ns')
-        horizontal.grid(row=1, column=0, sticky='ew')
-        area.rowconfigure(0, weight=1)
-        area.columnconfigure(0, weight=1)
+        text = ctk.CTkTextbox(page, fg_color=self.surface, text_color=self.fg, padx=8, pady=6,
+                              corner_radius=16, border_width=1, border_color=self.line,
+                              scrollbar_button_color=self.muted, scrollbar_button_hover_color=LILAC,
+                              font=('Consolas', 15), wrap='none', undo=True, **options)
+        text.pack(fill='both', expand=True)
         return text
 
     def env_page(self, page):
-        toolbar = ttk.Frame(page)
+        toolbar = ctk.CTkFrame(page, fg_color='transparent')
         toolbar.pack(fill='x', pady=(0, 10))
-        self.reveal = ttk.Button(toolbar, text=self.tr('Показать .env', 'Show .env'), command=self.toggle_env)
+        self.reveal = self.button(toolbar, self.tr('Показать .env', 'Show .env'), self.toggle_env)
         self.reveal.pack(side='left')
-        self.env_save = ttk.Button(toolbar, text=self.tr('Сохранить', 'Save'), state='disabled',
-                                   command=lambda: self.perform(self.save_env))
+        self.env_save = self.button(toolbar, self.tr('Сохранить', 'Save'), lambda: self.perform(self.save_env),
+                                    primary=True, state='disabled')
         self.env_save.pack(side='left', padx=8)
         self.env_text = self.text_area(page, state='disabled')
         self.env_original = None
@@ -396,18 +406,17 @@ class Launcher:
         self.saved()
 
     def logs_page(self, page):
-        bar = ttk.Frame(page)
+        bar = ctk.CTkFrame(page, fg_color='transparent')
         bar.pack(fill='x', pady=(0, 10))
         self.log_filter = tk.StringVar(value='ALL')
-        picker = ttk.Combobox(bar, state='readonly', textvariable=self.log_filter,
-                              values=('ALL', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL', 'STDERR'), width=13)
+        picker = self.menu(bar, self.log_filter, ('ALL', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL', 'STDERR'),
+                           width=120, command=lambda _level: self.render_logs())
         picker.pack(side='left')
-        picker.bind('<<ComboboxSelected>>', lambda _event: self.render_logs())
-        ttk.Button(bar, text=self.tr('Очистить вид', 'Clear view'), command=self.clear_logs).pack(side='left', padx=8)
+        self.button(bar, self.tr('Очистить вид', 'Clear view'), self.clear_logs).pack(side='left', padx=8)
         self.logs = self.text_area(page, state='disabled')
-        self.logs.tag_configure('WARNING', foreground='#b28221' if self.theme == 'light' else '#f0c46b')
+        self.logs.tag_config('WARNING', foreground='#886319' if self.theme == 'light' else '#f0c46b')
         for level in ('ERROR', 'CRITICAL', 'STDERR'):
-            self.logs.tag_configure(level, foreground='#d05c5c')
+            self.logs.tag_config(level, foreground='#aa3d61' if self.theme == 'light' else PINK)
         self.render_logs()
 
     def clear_logs(self):
@@ -427,8 +436,8 @@ class Launcher:
         self.logs.see('end') if follow else self.logs.yview_moveto(position)
 
     def modules_page(self, page):
-        ttk.Button(page, text=self.tr('↻ Обновить каталог GitHub', '↻ Refresh GitHub catalog'),
-                   command=lambda: self.download('catalog', module_catalog.catalog)).pack(anchor='w', pady=(0, 10))
+        self.button(page, self.tr('↻ Обновить каталог GitHub', '↻ Refresh GitHub catalog'),
+                    lambda: self.download('catalog', module_catalog.catalog)).pack(anchor='w', pady=(0, 10))
         self.module_body = self.scroller(page)
         self.module_cards()
 
@@ -438,26 +447,27 @@ class Launcher:
         self.card_flags = {}
         installed = {name for name in self.config['modules'] if (MODULES_DIR / name / '__init__.py').is_file()}
         if not (installed or self.catalog):
-            ttk.Label(self.module_body, text=self.tr('Нет модулей', 'No modules'), style='Muted.TLabel').pack(anchor='w')
+            self.label(self.module_body, self.tr('Нет модулей', 'No modules'), muted=True).pack(anchor='w')
         for name in sorted(installed | self.catalog.keys()):
-            row = ttk.Frame(self.module_body, padding=(14, 10), style='Card.TFrame')
+            row = ctk.CTkFrame(self.module_body, fg_color=self.surface, border_color=self.line,
+                               border_width=1, corner_radius=22)
             row.pack(fill='x', pady=(0, 6), padx=(0, 12))
             metadata = self.catalog.get(name, {})
             row.columnconfigure(0, weight=1)
-            title = ttk.Label(row, text=metadata.get('title') or name, style='Card.TLabel')
-            title.grid(row=0, column=0, sticky='w')
+            title = self.label(row, metadata.get('title') or name, size=16, bold=True, wraplength=460, justify='left')
+            title.grid(row=0, column=0, sticky='w', padx=(16, 8), pady=10)
             if name in installed:
                 value = tk.BooleanVar(value=self.config['modules'][name])
                 self.card_flags[name] = value
-                ttk.Checkbutton(row, text=self.tr('Включён', 'Enabled'), variable=value,
-                                style='Card.TCheckbutton',
-                                command=lambda name=name, value=value: self.toggle(name, value.get())).grid(row=0, column=1, sticky='e', padx=(10, 0))
+                control = self.switch(row, value, self.tr('Включён', 'Enabled'),
+                                      lambda name=name, value=value: self.toggle(name, value.get()))
             else:
-                ttk.Button(row, text=self.tr('↓ Установить', '↓ Install'),
-                           command=lambda name=name: self.install(name)).grid(row=0, column=1, sticky='e', padx=(10, 0))
+                control = self.button(row, self.tr('↓ Установить', '↓ Install'), lambda name=name: self.install(name))
+            control.grid(row=0, column=1, sticky='e', padx=(0, 16), pady=10)
             description = metadata.get('description', '')
             if description:
-                ttk.Label(row, text=description, wraplength=475, style='CardMeta.TLabel').grid(row=1, column=0, columnspan=2, sticky='w', pady=(4, 0))
+                self.label(row, description, muted=True, wraplength=475, justify='left').grid(
+                    row=1, column=0, columnspan=2, sticky='w', padx=16, pady=(0, 10))
 
     def install(self, name):
         if messagebox.askyesno('GitHub', self.tr(f'Установить {name} из релиза автора?', f'Install {name} from the author’s release?'), parent=self.root):
@@ -563,7 +573,7 @@ class Launcher:
 
 
 def main():
-    root = tk.Tk()
+    root = ctk.CTk()
     try:
         with instance_lock(DATA_DIR / 'launcher.lock'):
             Launcher(root)
