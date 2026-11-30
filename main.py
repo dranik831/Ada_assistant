@@ -615,7 +615,7 @@ async def run_ada(stop, ready):
         autonomy.stop()
         try:
             await module_system.run_shutdown_hooks()
-            if await db.get_kv("maintenance_restart", "false") != "true":
+            if os.getenv('ADA_DESKTOP_WORKER') != '1' and await db.get_kv("maintenance_restart", "false") != "true":
                 await db.set_kv("maintenance_restart", "true")
                 if client.is_connected():
                     await tools.update_my_profile(first_name=config.MAINTENANCE_NAME)

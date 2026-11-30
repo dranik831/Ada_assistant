@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
-from settings_store import refresh
+from settings_store import _locked, refresh
 
 
 def parse_ids(raw):
@@ -71,6 +71,10 @@ class EnvEditor:
         return key not in _INTERNAL and (key in self.known or key.startswith(_SAFE_PREFIX))
 
     def save(self, changes):
+        with _locked():
+            self._save(changes)
+
+    def _save(self, changes):
         if not isinstance(changes, dict) or not changes:
             raise ValueError("Нет изменений.")
         current = self.values()

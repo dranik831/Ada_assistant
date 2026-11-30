@@ -38,8 +38,9 @@ MENU = (
 
 
 class AdaProcess:
-    def __init__(self, endpoint):
+    def __init__(self, endpoint, output=None):
         self.endpoint = endpoint
+        self.output = output
         self.child = None
         self.secret = ""
         self.lifecycle = asyncio.Lock()
@@ -92,10 +93,17 @@ class AdaProcess:
         env = os.environ.copy()
         env.update(ADA_CONTROL_ENDPOINT=str(self.endpoint), ADA_CONTROL_SECRET=self.secret)
         env.pop("CONTROL_BOT_TOKEN", None)
+        if self.output is not None:
+            env['ADA_DESKTOP_WORKER'] = '1'
+            env['PYTHONIOENCODING'] = 'utf-8'
+        flags = 0
+        if os.name == 'nt':
+            flags = subprocess.CREATE_NO_WINDOW if self.output is not None else subprocess.CREATE_NEW_PROCESS_GROUP
         self.child = await asyncio.create_subprocess_exec(
             sys.executable, "-u", str(ROOT / "main.py"), cwd=ROOT, env=env,
             stdin=asyncio.subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            stdout=asyncio.subprocess.DEVNULL if self.output is not None else None, stderr=self.output,
+            creationflags=flags,
         )
         return f"Запускаю Аду (PID {self.child.pid}). Готовность: /status."
 
@@ -117,8 +125,9 @@ class AdaProcess:
 
 
 class LogTail:
-    def __init__(self, path, history_bytes=0):
+    def __init__(self, path, history_bytes=0, raw=False):
         self.path = path
+        self.raw = raw
         self.identity = None
         self.offset = 0
         self.level = None
@@ -147,6 +156,10 @@ class LogTail:
         result = []
         for raw in lines:
             line = raw.decode("utf-8", errors="replace").rstrip("\r")
+            if self.raw:
+                if line:
+                    result.append(('STDERR', line))
+                continue
             match = LOG_HEADER.match(line)
             if match:
                 self.level = match[1]

@@ -1,5 +1,6 @@
 """Portable installation layout and on-disk settings shared by all entry points."""
 import json
+import io
 import os
 import shutil
 import sys
@@ -77,6 +78,26 @@ def as_text(value):
     if isinstance(value, bool):
         return str(value).lower()
     return str(value)
+
+
+def publish_module(package, target):
+    with _locked():
+        if target.exists():
+            raise FileExistsError(target.name)
+        config = json.loads(CONFIG_FILE.read_text('utf-8-sig'))
+        config['modules'][target.name] = False
+        _write(CONFIG_FILE, json.dumps(config, ensure_ascii=False, indent=2) + '\n')
+        package.rename(target)
+
+
+def save_env(text, original):
+    bindings = list(parse_stream(io.StringIO(text)))
+    if any(binding.error for binding in bindings):
+        raise ValueError('Invalid .env syntax')
+    with _locked():
+        if ENV_FILE.read_text('utf-8') != original:
+            raise ValueError('.env changed on disk. Reload before saving.')
+        _write(ENV_FILE, text)
 
 
 def refresh(changes=None):
