@@ -61,6 +61,7 @@ ANTHROPIC_MODEL = setting("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip()
 ANTHROPIC_BASE_URL = setting("ANTHROPIC_BASE_URL", "https://api.anthropic.com").strip()
 LLM_TIMEOUT_SECONDS = max(5, int(setting("LLM_TIMEOUT_SECONDS", "45")))
 LLM_STARTUP_TIMEOUT_SECONDS = max(3, int(setting("LLM_STARTUP_TIMEOUT_SECONDS", "12")))
+LLM_MAX_STEPS = max(1, min(50, int(setting("LLM_MAX_STEPS", "10"))))
 
 _KNOWN_LLM_PROVIDERS = {"gemini", "openai_compatible", "anthropic"}
 

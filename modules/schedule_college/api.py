@@ -13,10 +13,12 @@
 import asyncio
 import json
 import logging
+import ssl
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import aiohttp
+import truststore
 
 import config
 
@@ -33,6 +35,7 @@ TYPE_LABELS = {
 
 _cache_lock = asyncio.Lock()
 _lists_cache: dict[str, tuple[float, list]] = {}
+_tls = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
 # Сайт отдаёт 204 No Content, когда на запрошенную дату просто нет расписания
@@ -51,7 +54,7 @@ async def _get_json(path: str, params: dict | None = None):
     }
     try:
         async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            async with session.get(url, params=params, ssl=_tls, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 if resp.status == 204:
                     return NO_CONTENT
                 if resp.status != 200:

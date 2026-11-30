@@ -5,6 +5,7 @@
     "LLM_MODEL": "gpt-4o-mini",
     "ANTHROPIC_MODEL": "claude-sonnet-4-5",
     "LLM_TIMEOUT_SECONDS": 45,
+    "LLM_MAX_STEPS": 10,
     "LLM_STARTUP_TIMEOUT_SECONDS": 12,
     "TG_PROXY_ENABLED": false,
     "TG_PROXY_TYPE": "mtproxy",

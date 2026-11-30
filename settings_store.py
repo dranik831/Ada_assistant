@@ -156,6 +156,8 @@ def refresh(changes=None):
             raise ValueError('Module flags must be JSON booleans')
         if not 1 <= settings['CONTROL_WEB_PORT'] <= 65535:
             raise ValueError('Invalid control port')
+        if not 1 <= settings['LLM_MAX_STEPS'] <= 50:
+            raise ValueError('LLM_MAX_STEPS must be between 1 and 50')
         if set(settings['LLM_PROVIDERS']) - {'openai_compatible', 'gemini', 'anthropic'}:
             raise ValueError('Unknown LLM provider')
         result = {'settings': settings, 'modules': modules}

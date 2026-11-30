@@ -256,7 +256,9 @@ class UniversalAgent:
         specs.extend(module_system.registry().tool_specs_for("telegram_tools"))
         return specs
 
-    async def run_turn(self, system_prompt: str, user_prompt: str, max_steps: int = 6) -> dict:
+    async def run_turn(self, system_prompt: str, user_prompt: str, max_steps: int | None = None) -> dict:
+        if max_steps is None:
+            max_steps = config.LLM_MAX_STEPS
         browser_specs = module_system.registry().tool_specs_for("browser_control") if self.tools.browser_allowed() else []
         game_specs = module_system.registry().tool_specs_for("aiplayer") if self.tools.aiplayer_allowed() else []
         game_shortcuts = [spec for spec in game_specs if spec["function"]["name"] in {"aiplayer_inventory", "aiplayer_plan"}]
@@ -303,9 +305,7 @@ class UniversalAgent:
         # Живут только до конца текущего ответа — следующее сообщение начинается заново.
         unlocked_specs: list[dict] = []
 
-        for step in range(max(max_steps, 10) if browser_specs else max_steps):
-            if step >= max_steps and not browser_turn:
-                break
+        for _ in range(max_steps):
             try:
                 msg = await self._completion(
                     messages=messages,

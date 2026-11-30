@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_launcher():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        for name in ('launcher.py', 'desktop_supervisor.py', 'module_catalog.py', 'control_bot.py',
+        for name in ('launcher.py', 'desktop_supervisor.py', 'desktop_tray.py', 'module_catalog.py', 'control_bot.py',
                      'control_web.py', 'control_channel.py', 'process_lock.py', 'settings_store.py'):
             shutil.copy(ROOT / name, root)
         (root / 'config').mkdir()
@@ -50,12 +50,23 @@ def exercise_ui(package, digest):
     import customtkinter as ctk
     import module_catalog
     from launcher import Launcher
+    import desktop_tray
     from settings_store import BASE_DIR, ENV_FILE, refresh
 
     module_catalog.download = lambda asset, limit: package
     root = ctk.CTk()
     root.withdraw()
-    app = Launcher(root)
+    desktop_tray.startup_enabled = lambda: False
+    refresh()
+    Launcher.save_preferences('dark', 'ru', True)
+    app = Launcher(root, start_hidden=True)
+    root.update()
+    assert root.state() == 'withdrawn'
+    app.tray_action('show')
+    root.update()
+    assert root.state() == 'normal'
+    app.hide_window()
+    assert root.state() == 'withdrawn'
     app.toggle_env()
     app.env_text.insert('end', '\nLLM_API_KEY=demo\n')
     app.save_env()
@@ -106,14 +117,18 @@ def exercise_ui(package, digest):
             time.sleep(0.05)
         assert app.state == state and not app.busy, (app.state, app.busy)
 
-    app.process_action('start')
     wait_for('ready')
-    app.process_action('restart')
+    app.results.put(('tray', 'restart'))
+    deadline = time.monotonic() + 3
+    while not app.busy and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.02)
+    assert app.busy
     wait_for('ready')
-    app.process_action('stop')
+    app.tray_action('stop')
     wait_for('stopped')
     (BASE_DIR / 'fail-once').touch()
-    app.process_action('start')
+    app.tray_action('start')
     wait_for('retry')
     assert app.exit_code == 7
     wait_for('ready')

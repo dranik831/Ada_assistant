@@ -80,6 +80,14 @@ async def check_tool_isolation():
     specs = agent._completion.await_args.kwargs["tools"]
     assert specs and all(spec["function"]["name"].startswith("browser_") for spec in specs)
 
+    agent._completion = AsyncMock(return_value=NormalizedMessage("", [{
+        "id": "discover", "name": "list_module_tools", "arguments": {"module_name": "browser_control"},
+    }]))
+    with patch.object(module_system, "registry", return_value=registry), patch("llm.config.LLM_MAX_STEPS", 1):
+        limited = await agent.run_turn("test", "Посмотри страницу")
+    agent._completion.assert_awaited_once()
+    assert "лимита шагов" in limited["reply"]
+
 
 def test_browser_tool_isolation():
     asyncio.run(check_tool_isolation())

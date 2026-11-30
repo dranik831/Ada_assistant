@@ -15,6 +15,7 @@ from tkinter import messagebox
 import customtkinter as ctk
 
 import module_catalog
+import desktop_tray
 from control_bot import LogTail
 from desktop_supervisor import Supervisor
 from process_lock import InstanceRunning, instance_lock
@@ -34,15 +35,19 @@ STATES = {
 
 
 class Launcher:
-    def __init__(self, root):
+    def __init__(self, root, *, start_hidden=False):
         self.root = root
+        if start_hidden:
+            root.withdraw()
         self.config = refresh()
         try:
             prefs = json.loads(PREFERENCES.read_text('utf-8'))
             self.language = prefs.get('language', 'ru')
             self.theme = prefs.get('theme', 'dark')
+            self.auto_start = prefs.get('auto_start') is True
         except (OSError, ValueError, AttributeError):
             self.language, self.theme = 'ru', 'dark'
+            self.auto_start = False
         self.catalog = {}
         self.tasks = queue.Queue()
         self.results = queue.Queue()
@@ -52,17 +57,23 @@ class Launcher:
         self.exit_code = None
         self.busy = False
         self.closing = False
+        self.tray = None
         self.log_tail = LogTail(LOGS_DIR / 'ada.log', 64 * 1024)
         self.output_tail = LogTail(LOGS_DIR / 'launcher-worker.log', 32 * 1024, raw=True)
         self.log_rows = []
         root.title('Ada Desktop')
         root.geometry('1030x710')
         root.minsize(770, 540)
-        root.protocol('WM_DELETE_WINDOW', self.close)
+        root.protocol('WM_DELETE_WINDOW', self.hide_window if sys.platform == 'win32' else self.close)
         self.build()
+        if sys.platform == 'win32':
+            self.tray = desktop_tray.create_tray(lambda action: self.results.put(('tray', action)), self.tr)
+            self.tray.run_detached()
         self.worker_thread = threading.Thread(target=self.worker, daemon=True)
         self.worker_thread.start()
         root.after(180, self.tick)
+        if self.auto_start:
+            self.process_action('start')
 
     def tr(self, ru, en):
         return en if self.language == 'en' else ru
@@ -118,7 +129,6 @@ class Launcher:
                      text_color=INK, font=('Segoe UI', 19, 'bold')).pack(side='left')
         self.label(header, 'ada.desktop', size=19, bold=True).pack(side='left', padx=(10, 13))
         self.label(header, 'dranik.studio', muted=True).pack(side='left')
-        self.button(header, '⚙ ' + self.tr('Параметры', 'Preferences'), self.preferences).pack(side='right')
         accent = tk.Canvas(self.root, height=3, highlightthickness=0, bg=self.bg)
         accent.pack(fill='x', padx=24, pady=(0, 16))
 
@@ -145,7 +155,8 @@ class Launcher:
         pages = ((self.tr('Управление', 'Control'), self.control_page),
                  (self.tr('Конфиг', 'Configuration'), self.config_page),
                  ('.env', self.env_page), (self.tr('Логи', 'Logs'), self.logs_page),
-                 (self.tr('Модули', 'Modules'), self.modules_page))
+                 (self.tr('Модули', 'Modules'), self.modules_page),
+                 (self.tr('Настройки', 'Settings'), self.preferences_page))
         self.tab_names = [title for title, _ in pages]
         for title, build in pages:
             page = ctk.CTkFrame(self.tabs.add(title), fg_color='transparent')
@@ -200,33 +211,78 @@ class Launcher:
                 return 'break'
             widget = widget.master
 
-    def preferences(self):
-        dialog = ctk.CTkToplevel(self.root, fg_color=self.bg)
-        dialog.title(self.tr('Параметры', 'Preferences'))
-        dialog.transient(self.root)
-        panel = ctk.CTkFrame(dialog, fg_color='transparent')
-        panel.pack(fill='both', expand=True, padx=20, pady=20)
+    def preferences_page(self, page):
+        panel = self.scroller(page)
         theme = tk.StringVar(value=self.theme)
         lang = tk.StringVar(value=self.language)
         for label, variable, options in ((self.tr('Тема', 'Theme'), theme, ('dark', 'light')),
                                          (self.tr('Язык', 'Language'), lang, ('ru', 'en'))):
             self.label(panel, label).pack(anchor='w')
-            self.menu(panel, variable, options).pack(fill='x', pady=(2, 10))
-        links = ctk.CTkFrame(panel, fg_color='transparent')
-        links.pack(fill='x', pady=8)
-        for label, url in LINKS.items():
-            self.button(links, label, lambda url=url: webbrowser.open(url)).pack(side='left', padx=3)
+            self.menu(panel, variable, options, width=180).pack(anchor='w', pady=(2, 10))
 
         def save():
             if not self.confirm_discard():
                 return
-            _write(PREFERENCES, json.dumps({'theme': theme.get(), 'language': lang.get()}, indent=2) + '\n')
+            self.save_preferences(theme.get(), lang.get(), self.auto_start)
             current = self.tab_names.index(self.tabs.get())
             self.theme, self.language = theme.get(), lang.get()
-            dialog.destroy()
             self.build(current)
+            if self.tray is not None:
+                self.tray.update_menu()
 
-        self.button(panel, self.tr('Сохранить', 'Save'), lambda: self.perform(save), primary=True).pack(anchor='e')
+        self.button(panel, self.tr('Сохранить оформление', 'Save appearance'), lambda: self.perform(save), primary=True).pack(anchor='w')
+        self.label(panel, self.tr('Запуск', 'Startup'), size=19, bold=True).pack(anchor='w', pady=(18, 4))
+        auto_start = tk.BooleanVar(value=self.auto_start)
+
+        def toggle_auto_start():
+            desired = auto_start.get()
+            def save_toggle():
+                self.save_preferences(self.theme, self.language, desired)
+                self.auto_start = desired
+            self.perform(save_toggle)
+            auto_start.set(self.auto_start)
+
+        self.switch(panel, auto_start, self.tr('Запускать Аду автоматически при открытии приложения',
+                                               'Start Ada automatically when the app opens'), toggle_auto_start).pack(anchor='w', pady=(0, 8))
+        if sys.platform == 'win32':
+            startup_label = tk.StringVar()
+
+            def update_startup_label():
+                startup_label.set(self.tr('Убрать из автозапуска', 'Remove from Windows startup') if desktop_tray.startup_enabled()
+                                  else self.tr('Добавить в автозапуск', 'Add to Windows startup'))
+
+            def toggle_startup():
+                desktop_tray.set_startup(not desktop_tray.startup_enabled())
+                update_startup_label()
+
+            update_startup_label()
+            self.button(panel, '', lambda: self.perform(toggle_startup), textvariable=startup_label).pack(anchor='w')
+        links = ctk.CTkFrame(panel, fg_color='transparent')
+        links.pack(fill='x', pady=(16, 8))
+        for label, url in LINKS.items():
+            self.button(links, label, lambda url=url: webbrowser.open(url)).pack(side='left', padx=3)
+        self.button(panel, self.tr('Выйти из приложения', 'Exit application'), self.close).pack(anchor='w', pady=(8, 4))
+
+    @staticmethod
+    def save_preferences(theme, language, auto_start):
+        _write(PREFERENCES, json.dumps({'theme': theme, 'language': language, 'auto_start': auto_start}, indent=2) + '\n')
+
+    def hide_window(self):
+        self.root.withdraw()
+
+    def tray_action(self, action):
+        if self.closing:
+            return
+        if action == 'show':
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        elif action == 'exit':
+            if self.root.state() == 'withdrawn' and (self.config_dirty() or self.env_dirty()):
+                self.tray_action('show')
+            self.close()
+        elif self.process_buttons[action].cget('state') == 'normal':
+            self.process_action(action)
 
     def control_page(self, page):
         self.label(page, self.tr('Состояние Ады', 'Ada status'), muted=True).pack(anchor='w')
@@ -513,6 +569,9 @@ class Launcher:
                                 'Saved. Process settings apply after restart.'))
 
     def error(self, text):
+        if self.tray is not None and self.root.state() == 'withdrawn':
+            self.status.set(text)
+            return
         messagebox.showerror('Ada Desktop', text, parent=self.root)
 
     def perform(self, function):
@@ -524,7 +583,11 @@ class Launcher:
     def tick(self):
         while not self.results.empty():
             kind, value = self.results.get_nowait()
-            if kind == 'state':
+            if kind == 'tray':
+                self.tray_action(value)
+                if not self.root.winfo_exists():
+                    return
+            elif kind == 'state':
                 self.state, self.exit_code, finished = value
                 if finished and not self.closing:
                     self.busy = False
@@ -574,6 +637,8 @@ class Launcher:
             return
         self.downloads.shutdown(wait=False, cancel_futures=True)
         self.closing = True
+        if self.tray is not None:
+            self.tray.stop()
         self.busy = True
         self.render_state()
         if not self.worker_thread.is_alive():
@@ -585,12 +650,16 @@ class Launcher:
 
 def main():
     root = ctk.CTk()
+    start_hidden = sys.platform == 'win32' and '--tray' in sys.argv[1:]
+    if start_hidden:
+        root.withdraw()
     try:
         with instance_lock(DATA_DIR / 'launcher.lock'):
-            Launcher(root)
+            Launcher(root, start_hidden=start_hidden)
             root.mainloop()
     except InstanceRunning:
-        messagebox.showinfo('Ada Desktop', 'Лаунчер уже открыт. / Launcher is already open.', parent=root)
+        if not start_hidden:
+            messagebox.showinfo('Ada Desktop', 'Лаунчер уже открыт. / Launcher is already open.', parent=root)
         root.destroy()
     except Exception as exc:
         messagebox.showerror('Ada Desktop', str(exc), parent=root)
