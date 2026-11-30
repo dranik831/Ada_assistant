@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-import os
+from config import setting
 import re
 from contextvars import ContextVar
 from math import prod
@@ -47,12 +47,12 @@ def _without_components(items):
 
 
 def setup(ctx):
-    bridge = Bridge(_integer(int(os.getenv("AIPLAYER_PORT", "8080")), 1024, 65535))
-    fast_url = os.getenv("AIPLAYER_FAST_BASE_URL", "").strip()
+    bridge = Bridge(_integer(int(setting("AIPLAYER_PORT", "8080")), 1024, 65535))
+    fast_url = setting("AIPLAYER_FAST_BASE_URL", "").strip()
     local = LocalModel(
-        os.getenv("AIPLAYER_FAST_MODEL", "openai/gpt-oss-120b").strip() if fast_url
-        else os.getenv("AIPLAYER_LOCAL_MODEL", "qwen3-vl:2b"),
-        base_url=fast_url, api_key=os.getenv("AIPLAYER_FAST_API_KEY", "").strip(),
+        setting("AIPLAYER_FAST_MODEL", "openai/gpt-oss-120b").strip() if fast_url
+        else setting("AIPLAYER_LOCAL_MODEL", "qwen3-vl:2b"),
+        base_url=fast_url, api_key=setting("AIPLAYER_FAST_API_KEY", "").strip(),
     )
     game_request = ContextVar("aiplayer_game_request", default=False)
 
@@ -222,6 +222,6 @@ def setup(ctx):
         "put_away": put_away, "drop": drop,
         "break_at": break_at, "place_at": place_at,
     }, state)
-    if os.getenv("AIPLAYER_GAME_CHAT", "true").strip().lower() in {"true", "1", "yes", "on"}:
+    if setting("AIPLAYER_GAME_CHAT", "true").strip().lower() in {"true", "1", "yes", "on"}:
         ctx.register_hook(HOOK_STARTUP, chat.start)
     ctx.register_hook(HOOK_SHUTDOWN, chat.close)

@@ -23,7 +23,9 @@ from .windows_launch import open_and_verify, primary_screen_fallback, shortcut
 logger = logging.getLogger("Ada.Module.pc_control")
 
 
-SCREENSHOT_DIR = Path("D:/фото и тп/ada")
+from settings_store import CACHE_DIR
+
+SCREENSHOT_DIR = CACHE_DIR / "screenshots"
 
 
 def _find_on_desktop(name: str):

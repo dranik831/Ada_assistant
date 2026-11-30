@@ -24,9 +24,9 @@ from control_channel import request
 from control_web import EnvEditor, make_app, parse_ids
 from process_lock import InstanceRunning, instance_lock
 
-ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
-LOG = ROOT / "logs" / "ada.log"
+from settings_store import BASE_DIR as ROOT, DATA_DIR as DATA, ENV_FILE, LOGS_DIR, RESOURCES, refresh
+
+LOG = LOGS_DIR / "ada.log"
 LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 LOG_HEADER = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ \[(\w+)\] \[")
 MENU = (
@@ -162,7 +162,7 @@ async def relay_logs(bot, subscriptions, token, allowed, history):
         try:
             rows = await asyncio.to_thread(tail.read)
             if rows:
-                env = dotenv_values(ROOT / ".env", interpolate=False)
+                env = dotenv_values(ENV_FILE, interpolate=False)
                 secret_values = {token}
                 secret_values.update(
                     value for key, value in (env | os.environ).items()
@@ -256,7 +256,7 @@ def make_dispatcher(allowed, ada, subscriptions, miniapp_url=""):
 
 
 async def main():
-    settings = dotenv_values(ROOT / ".env", interpolate=False)
+    settings = refresh()['settings'] | dotenv_values(ENV_FILE, interpolate=False)
     token = (settings.get("CONTROL_BOT_TOKEN") or "").strip()
     try:
         allowed = parse_ids(settings.get("CONTROL_BOT_ALLOWED_IDS"))
@@ -278,7 +278,7 @@ async def main():
     owner = int(settings.get("ADMIN_USER_ID") or 0)
     if url and owner not in allowed:
         raise SystemExit("Для Mini App укажи ADMIN_USER_ID и добавь владельца в CONTROL_BOT_ALLOWED_IDS.")
-    env = EnvEditor(ROOT / ".env", ROOT / ".env.example", owner)
+    env = EnvEditor(ENV_FILE, RESOURCES / ".env.example", owner)
     with tempfile.TemporaryDirectory(prefix="ada-control-", dir=DATA) as tmp:
         ada = AdaProcess(Path(tmp) / "port")
         subscriptions = {}

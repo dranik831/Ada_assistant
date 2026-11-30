@@ -28,7 +28,7 @@ from control_edit import make_editor
 from process_lock import InstanceRunning, instance_lock
 
 logging.basicConfig(
-    level=os.getenv("ADA_LOG_LEVEL", "INFO").upper(),
+    level=config.setting("ADA_LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s [%(levelname)s] [%(name)s]: %(message)s",
     handlers=[
         logging.StreamHandler(sys.stdout),

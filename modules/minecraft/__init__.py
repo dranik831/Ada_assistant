@@ -203,5 +203,4 @@ def setup(ctx: ModuleContext) -> None:
 
 
 def config_get(name: str, default: str) -> str:
-    import os
-    return os.getenv(name, default).strip()
+    return config.setting(name, default).strip()

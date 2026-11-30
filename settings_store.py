@@ -1,0 +1,154 @@
+"""Portable installation layout and on-disk settings shared by all entry points."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from dotenv import dotenv_values
+from dotenv.parser import parse_stream
+
+from process_lock import InstanceRunning, instance_lock
+
+BASE_DIR = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
+CONFIG_DIR = BASE_DIR / 'config'
+DATA_DIR = BASE_DIR / 'data'
+CACHE_DIR = DATA_DIR / 'cache'
+LOGS_DIR = DATA_DIR / 'logs'
+MODULES_DIR = BASE_DIR / 'modules'
+ENV_FILE = CONFIG_DIR / '.env'
+PERSONALITY_FILE = CONFIG_DIR / 'personality.json'
+PERSONA_LOCAL_FILE = CONFIG_DIR / 'persona_local.txt'
+CONFIG_FILE = CONFIG_DIR / 'config.json'
+RESOURCES = Path(__file__).resolve().parent / 'config'
+
+
+def module_names(directory):
+    return sorted(p.name for p in directory.iterdir() if p.is_dir() and p.name.isidentifier()
+                  and not p.name.startswith('_') and (p / '__init__.py').is_file())
+
+
+def _write(path, text):
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix='.ada-tmp-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as out:
+            out.write(text)
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+@contextmanager
+def _locked():
+    deadline = time.monotonic() + 5
+    while True:
+        lock = instance_lock(DATA_DIR / 'settings.lock')
+        try:
+            lock.__enter__()
+            break
+        except InstanceRunning:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _legacy_value(value, default):
+    if isinstance(default, list):
+        return [s.strip() for s in value.split(',') if s.strip()]
+    if isinstance(default, bool):
+        if value.strip().lower() in {'1', 'true', 'yes', 'on', 'да'}:
+            return True
+        if value.strip().lower() in {'0', 'false', 'no', 'off', 'нет', ''}:
+            return False
+        raise ValueError('Invalid boolean')
+    return type(default)(value)
+
+
+def as_text(value):
+    if isinstance(value, list):
+        return ','.join(value)
+    if isinstance(value, bool):
+        return str(value).lower()
+    return str(value)
+
+
+def refresh(changes=None):
+    """Read, migrate once, and register new packages without executing them."""
+    for folder in (CONFIG_DIR, CACHE_DIR, LOGS_DIR, MODULES_DIR):
+        folder.mkdir(parents=True, exist_ok=True)
+    with _locked():
+        defaults = json.loads((RESOURCES / 'defaults.json').read_text('utf-8'))['settings']
+        old = json.loads(CONFIG_FILE.read_text('utf-8-sig')) if CONFIG_FILE.exists() else {}
+        settings = defaults.copy()
+        modules = {}
+        names = module_names(MODULES_DIR)
+        legacy = BASE_DIR / '.env'
+        if legacy.exists():
+            values = dotenv_values(legacy, encoding='utf-8-sig')
+            public = set(defaults) | {'LLM_PROVIDER'}
+            for key in defaults.keys() & values.keys():
+                settings[key] = _legacy_value(values[key] or '', defaults[key])
+            if values.get('LLM_PROVIDER') and not values.get('LLM_PROVIDERS'):
+                first = values['LLM_PROVIDER'].strip().lower()
+                settings['LLM_PROVIDERS'] = [first] if first == 'gemini' else [first, 'gemini']
+            for name in names:
+                for key in (f'MODULE_{name.upper()}', f'{name.upper()}_ENABLED', name.upper()):
+                    if key in values and values[key]:
+                        modules[name] = _legacy_value(values[key], False)
+                        public.add(key)
+                        break
+            with legacy.open(encoding='utf-8-sig') as source:
+                bindings = list(parse_stream(source))
+            if any(b.error for b in bindings):
+                raise ValueError('Invalid entry in legacy .env; migration stopped')
+            private = ''.join(b.original.string for b in bindings if b.key and b.key not in public)
+            if ENV_FILE.exists() and ENV_FILE.read_text('utf-8') != private:
+                raise ValueError('Both .env files exist and differ; reconcile locally before migration')
+        if changes is None:
+            changes = {}
+        if not isinstance(changes, dict) or changes.keys() - {'settings', 'modules'}:
+            raise ValueError('Expected settings or modules')
+        if not all(isinstance(group, dict) for group in changes.values()):
+            raise ValueError('Expected JSON objects')
+        settings.update(old.get('settings', {}))
+        settings.update(changes.get('settings', {}))
+        for key, value in settings.items():
+            if key not in defaults or not (type(value) is type(defaults[key]) or
+                    (type(defaults[key]) is float and type(value) is int)):
+                raise ValueError(f'Invalid config.json setting: {key}')
+            if isinstance(value, list) and not all(isinstance(item, str) for item in value):
+                raise ValueError(f'Expected strings in {key}')
+        modules.update(old.get('modules', {}))
+        for name in names:
+            modules.setdefault(name, False)
+        if changes.get('modules', {}).keys() - set(names):
+            raise ValueError('Unknown module')
+        modules.update(changes.get('modules', {}))
+        if any(type(flag) is not bool for flag in modules.values()):
+            raise ValueError('Module flags must be JSON booleans')
+        if not 1 <= settings['CONTROL_WEB_PORT'] <= 65535:
+            raise ValueError('Invalid control port')
+        if set(settings['LLM_PROVIDERS']) - {'openai_compatible', 'gemini', 'anthropic'}:
+            raise ValueError('Unknown LLM provider')
+        result = {'settings': settings, 'modules': modules}
+        if result != old:
+            _write(CONFIG_FILE, json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+        if legacy.exists():
+            _write(ENV_FILE, private)
+            legacy.unlink()
+        elif not ENV_FILE.exists():
+            _write(ENV_FILE, (RESOURCES / '.env.example').read_text('utf-8'))
+        for source, dest in ((BASE_DIR / 'personality.json', PERSONALITY_FILE),
+                             (DATA_DIR / 'persona_local.txt', PERSONA_LOCAL_FILE)):
+            if source.exists() and not dest.exists():
+                source.rename(dest)
+        if not PERSONALITY_FILE.exists():
+            shutil.copyfile(RESOURCES / 'personality.default.json', PERSONALITY_FILE)
+        return result

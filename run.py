@@ -9,6 +9,7 @@
 import subprocess
 import sys
 import time
+from settings_store import BASE_DIR
 
 MAX_CONSECUTIVE_CRASHES = 5
 BASE_DELAY = 5
@@ -21,7 +22,7 @@ def main() -> None:
     while crashes < MAX_CONSECUTIVE_CRASHES:
         print(f"[supervisor] Запуск Ады (попытка {crashes + 1})...")
         start = time.time()
-        result = subprocess.run([sys.executable, "main.py"])
+        result = subprocess.run([sys.executable, str(BASE_DIR / "main.py")], cwd=BASE_DIR)
         uptime = time.time() - start
         if result.returncode == 0:
             print("[supervisor] Ада завершилась штатно; супервизор останавливается.")

@@ -1,12 +1,12 @@
-"""Шаблон модуля Ады. Скопируйте в modules/<имя>.py или modules/<имя>/__init__.py.
+"""Шаблон модуля Ады. Скопируйте в modules/<имя>/__init__.py.
 
 Имена, начинающиеся с подчёркивания, Ада не загружает, поэтому сам шаблон
 никогда не подключается.
 
 Чтобы получился рабочий модуль:
-  1. Скопируйте файл под своим именем, например modules/weather.py
+  1. Скопируйте файл под своим именем, например modules/weather/__init__.py
   2. Опишите DESCRIPTION и оставьте нужные части setup()
-  3. Добавьте MODULE_WEATHER=true в .env и .env.example
+  3. После обнаружения установите modules.weather в true в config/config.json
   4. Перезапустите Аду и проверьте командой «модули» в режиме редактирования
 """
 
@@ -21,7 +21,6 @@ from module_system import (
 
 DESCRIPTION = "короткое описание модуля"
 VERSION = "1.0"
-DEFAULT_ENABLED = False  # значение флага, когда в .env его нет
 
 logger = logging.getLogger("Ada.Module.template")
 

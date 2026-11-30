@@ -1,16 +1,10 @@
 """Система модулей Ады: подключаемые возможности лежат в папке modules/.
 
-Модуль — это папка `modules/<имя>/` с файлом `__init__.py` либо одиночный файл
-`modules/<имя>.py`. Внутри должна быть функция `setup(ctx)`, которая регистрирует
+Модуль — это папка `modules/<имя>/` с файлом `__init__.py`.
+Внутри должна быть функция `setup(ctx)`, которая регистрирует
 инструменты, хуки и описание возможностей.
 
-Включение и отключение через .env по имени папки модуля:
-
-    MODULE_VISION=true
-    MODULE_VOICE=false
-
-Порядок поиска флага: `MODULE_<ИМЯ>`, затем устаревшее `<ИМЯ>_ENABLED`, затем
-просто `<ИМЯ>`. Если переменной нет, берётся `DEFAULT_ENABLED` самого модуля.
+Флаги хранятся в config/config.json, раздел modules. Новый пакет выключен.
 
 Отключённый модуль вообще не импортируется, поэтому его зависимости (torch,
 whisper, PIL и прочее) не требуются, пока он выключен.
@@ -26,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
 import config
+from settings_store import module_names, refresh
 
 logger = logging.getLogger("Ada.Modules")
 
@@ -55,7 +50,7 @@ class ModuleInfo:
 
     def status_line(self) -> str:
         if not self.enabled:
-            return f"[выкл] {self.name} — отключён в .env (MODULE_{_env_name(self.name)}=false)"
+            return f"[выкл] {self.name} — отключён в config/config.json"
         if self.error:
             return f"[ошибка] {self.name} — {self.error}"
         details = []
@@ -286,19 +281,7 @@ def is_enabled(name: str, default: bool = True) -> bool:
 
 
 def discover() -> list[str]:
-    """Имена модулей в папке modules: подпапки с __init__.py и одиночные .py файлы."""
-    modules_dir = config.MODULES_DIR
-    if not modules_dir.is_dir():
-        return []
-    names = set()
-    for entry in modules_dir.iterdir():
-        if entry.name.startswith(("_", ".")):
-            continue
-        if entry.is_dir() and (entry / "__init__.py").exists():
-            names.add(entry.name)
-        elif entry.is_file() and entry.suffix == ".py":
-            names.add(entry.stem)
-    return sorted(names)
+    return module_names(config.MODULES_DIR)
 
 
 def load_modules(**services) -> ModuleRegistry:
@@ -314,23 +297,21 @@ def load_modules(**services) -> ModuleRegistry:
     global _registry
     _registry = ModuleRegistry(services)
 
+    flags = refresh()['modules']
+    import modules
+    modules.__path__ = [str(config.MODULES_DIR)]
+    importlib.invalidate_caches()
     for name in discover():
-        default_enabled = True
-        enabled = is_enabled(name, default_enabled)
+        enabled = flags.get(name, False) and is_enabled(name, True)
         info = ModuleInfo(name=name, enabled=enabled)
         _registry.modules[name] = info
         if not enabled:
-            logger.info("Модуль %s выключен в .env", name)
+            logger.info("Модуль %s выключен в config.json", name)
             continue
         try:
             module = importlib.import_module(f"modules.{name}")
             info.description = getattr(module, "DESCRIPTION", "")
             info.version = getattr(module, "VERSION", "")
-            # DEFAULT_ENABLED учитывается только когда в .env флага нет.
-            if not is_enabled(name, bool(getattr(module, "DEFAULT_ENABLED", True))):
-                info.enabled = False
-                logger.info("Модуль %s выключен по умолчанию (DEFAULT_ENABLED=False)", name)
-                continue
             setup = getattr(module, "setup", None)
             if not callable(setup):
                 raise AttributeError("в модуле нет функции setup(ctx)")

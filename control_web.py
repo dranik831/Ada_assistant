@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
+from settings_store import refresh
 
 
 def parse_ids(raw):
@@ -62,10 +63,9 @@ class EnvEditor:
 
     def snapshot(self):
         values = self.values()
-        return [dict(key=key, secret=hidden, value=None if hidden else values.get(key),
+        return [dict(key=key, secret=True, value=None,
                      configured=bool(values.get(key)), editable=self.editable(key))
-                for key in sorted(self.known | values.keys())
-                for hidden in [bool(_SECRET.search(key)) or not (key in self.known or key.startswith(_SAFE_PREFIX))]]
+                for key in sorted(self.known | values.keys())]
 
     def editable(self, key):
         return key not in _INTERNAL and (key in self.known or key.startswith(_SAFE_PREFIX))
@@ -170,6 +170,12 @@ def make_app(*, token, env, ada, logs, assets, levels, proxy_peer=None):
         selected = set(request.query.get("levels", "").split(",")) & levels
         return web.json_response({"rows": [row for row in logs if row[0] in selected]})
 
+    async def public_config(request):
+        if request['actor'] != env.owner:
+            raise web.HTTPForbidden()
+        changes = await request.json() if request.method == 'POST' else None
+        return web.json_response(refresh(changes))
+
     app = web.Application(middlewares=[access], client_max_size=128 * 1024)
     for url, file in [("/", "index.html"), ("/app.js", "app.js"), ("/style.css", "style.css")]:
         async def asset(request, name=file):
@@ -180,6 +186,8 @@ def make_app(*, token, env, ada, logs, assets, levels, proxy_peer=None):
     app.router.add_post("/api/edit", edit)
     app.router.add_get("/api/env", settings)
     app.router.add_post("/api/env", settings)
+    app.router.add_get('/api/config', public_config)
+    app.router.add_post('/api/config', public_config)
     app.router.add_get("/api/logs", log_view)
     return app
 
