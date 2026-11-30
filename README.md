@@ -107,6 +107,21 @@ python run.py     # через супервизор с автоперезапу�
 
 Переключатели модулей в двух вкладках сохраняются сразу в `config/config.json`. Остальные настройки и `.env` сохраняются кнопкой; чтобы применить их к запущенной Аде, нажмите «Перезапустить».
 
+#### Переносимая версия Windows
+
+Запустите `Ada.exe` из папки сборки. Оставьте рядом `modules/`: это штатные модули, которые можно дополнять через лаунчер. При первом запуске программа создаст рабочие файлы в `config/` и `data/`. Для переноса своей установки используйте собственные `config/` и `data/`; убедитесь, что старый процесс Ады остановлен. Первичную авторизацию Telegram по коду, как и в версии с лаунчером, выполните через `python main.py` в исходной установке до переноса сессии. Локальный Whisper требует модель и доступный `ffmpeg`; браузерный модуль требует установленный Chromium для Playwright.
+
+Для повторной сборки из корня исходников в активном виртуальном окружении Windows:
+
+```powershell
+python -m pip install pyinstaller==6.18.0
+python -m PyInstaller --noconfirm Ada.spec
+git archive --format=zip --output=build/ada-modules.zip HEAD modules
+Expand-Archive build/ada-modules.zip -DestinationPath dist -Force
+```
+
+Готовый файл: `dist/Ada.exe`. Команда `git archive` берёт модули из текущего коммита.
+
 ### Публикация модулей на GitHub
 
 1. В публичном репозитории `dranik831/Ada_assistant` создайте [GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository) с тегом `ada-modules`.

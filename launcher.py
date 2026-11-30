@@ -2,6 +2,8 @@
 import asyncio
 import json
 import queue
+import runpy
+import sys
 import tempfile
 import threading
 import tkinter as tk
@@ -21,7 +23,7 @@ from settings_store import CONFIG_DIR, DATA_DIR, ENV_FILE, LOGS_DIR, MODULES_DIR
 PREFERENCES = CONFIG_DIR / 'launcher.json'
 PINK, LILAC, GREEN = '#f5a8c7', '#b9ace9', '#a9e39a'
 INK = '#1b1b22'
-LINKS = {'GitHub': 'https://github.com/dranik831', 'Сайт / Website': 'https://dranik-games.runs-on.dev',
+LINKS = {'GitHub': 'https://github.com/dranik831', 'Сайт / Website': 'https://dranik-studio.runs-on.dev',
          'Telegram': 'https://t.me/dranik_games'}
 STATES = {
     'stopped': ('Остановлена', 'Stopped'), 'starting': ('Запускается', 'Starting'),
@@ -596,4 +598,15 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if getattr(sys, 'frozen', False) and sys.argv[1:] == ['--ada-worker']:
+        import traceback
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        with (LOGS_DIR / 'launcher-worker.log').open('a', encoding='utf-8', buffering=1) as error_log:
+            sys.stderr = error_log
+            try:
+                runpy.run_module('main', run_name='__main__')
+            except Exception:
+                traceback.print_exc()
+                raise SystemExit(1) from None
+    else:
+        main()

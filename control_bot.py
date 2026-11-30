@@ -99,8 +99,12 @@ class AdaProcess:
         flags = 0
         if os.name == 'nt':
             flags = subprocess.CREATE_NO_WINDOW if self.output is not None else subprocess.CREATE_NEW_PROCESS_GROUP
+        if getattr(sys, 'frozen', False):
+            args = [sys.executable, '--ada-worker']
+        else:
+            args = [sys.executable, '-u', str(ROOT / 'main.py')]
         self.child = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", str(ROOT / "main.py"), cwd=ROOT, env=env,
+            *args, cwd=ROOT, env=env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL if self.output is not None else None, stderr=self.output,
             creationflags=flags,

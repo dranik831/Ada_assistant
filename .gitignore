@@ -34,3 +34,7 @@ tests/
 
 # Local project working notes
 4AI.txt
+
+# Local executable build output
+/build/
+/dist/
