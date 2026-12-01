@@ -14,9 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_launcher():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        for name in ('launcher.py', 'desktop_supervisor.py', 'desktop_tray.py', 'module_catalog.py', 'control_bot.py',
+        for name in ('launcher.py', 'desktop_supervisor.py', 'desktop_tray.py', 'module_catalog.py',
                      'control_web.py', 'control_channel.py', 'process_lock.py', 'settings_store.py'):
             shutil.copy(ROOT / name, root)
+        (root / 'modules' / 'control_bot').mkdir(parents=True)
+        shutil.copy(ROOT / 'modules' / '__init__.py', root / 'modules')
+        shutil.copy(ROOT / 'modules' / 'control_bot' / '__init__.py', root / 'modules' / 'control_bot')
         (root / 'config').mkdir()
         for name in ('defaults.json', '.env.example', 'personality.default.json'):
             shutil.copy(ROOT / 'config' / name, root / 'config')
@@ -53,13 +56,27 @@ def exercise_ui(package, digest):
     import desktop_tray
     from settings_store import BASE_DIR, ENV_FILE, refresh
 
-    module_catalog.download = lambda asset, limit: package
+    import json
+    from unittest.mock import patch
+
+    catalog_data = json.dumps([{
+        'id': 'demo', 'title': 'Demo', 'description': 'Isolated test package',
+        'asset': 'demo.zip', 'sha256': digest,
+    }]).encode()
+    downloads = []
+
+    def download(asset, limit):
+        downloads.append(asset)
+        return catalog_data if asset == 'modules.json' else package
+
+    module_catalog.download = download
     root = ctk.CTk()
     root.withdraw()
     desktop_tray.startup_enabled = lambda: False
     refresh()
     Launcher.save_preferences('dark', 'ru', True)
     app = Launcher(root, start_hidden=True)
+    assert 'control_bot' not in app.config['modules']
     root.update()
     assert root.state() == 'withdrawn'
     app.tray_action('show')
@@ -78,9 +95,41 @@ def exercise_ui(package, digest):
         pass
     else:
         raise AssertionError('Invalid digest accepted')
-    module_catalog.install('demo', {'asset': 'demo.zip', 'sha256': digest})
+    downloads.clear()
+    app.open_module_store()
+    deadline = time.monotonic() + 5
+    while not app.catalog and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.02)
+    assert downloads == ['modules.json'], downloads
+    deadline = time.monotonic() + 5
+    download_button = None
+    while download_button is None and time.monotonic() < deadline:
+        root.update()
+        download_button = next((child for card in app.store_body.winfo_children()
+                                for child in card.winfo_children()
+                                if isinstance(child, ctk.CTkButton)
+                                and child.cget('text') in {'Скачать', 'Download'}), None)
+        time.sleep(0.02)
+    assert download_button is not None
+    with patch('launcher.messagebox.askyesno', return_value=True):
+        download_button.invoke()
+    deadline = time.monotonic() + 5
+    while 'demo.zip' not in downloads and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.02)
+    assert downloads == ['modules.json', 'demo.zip'], downloads
+    while not (BASE_DIR / 'modules' / 'demo' / '__init__.py').is_file() and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.02)
+    while app.catalog_busy and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.02)
     app.add_installed()
+    app.render_store()
     assert not app.card_flags['demo'].get()
+    assert all(not (isinstance(child, ctk.CTkButton) and child.cget('text') in {'Скачать', 'Download'})
+               for card in app.store_body.winfo_children() for child in card.winfo_children())
     card = app.module_body.winfo_children()[0]
     switch = next(child for child in card.winfo_children() if isinstance(child, ctk.CTkSwitch))
     switch.toggle()
@@ -90,7 +139,11 @@ def exercise_ui(package, digest):
     assert app.tabs.get() == 'Modules'
     assert ctk.get_appearance_mode() == 'Light'
 
-    app.catalog = {f'example_{i}': {} for i in range(30)}
+    for index in range(30):
+        package_dir = BASE_DIR / 'modules' / f'scroll_{index}'
+        package_dir.mkdir()
+        (package_dir / '__init__.py').write_text('', encoding='utf-8')
+    app.config = refresh()
     app.module_cards()
     root.deiconify()
     root.update()

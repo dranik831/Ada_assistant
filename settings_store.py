@@ -28,7 +28,9 @@ RESOURCES = Path(__file__).resolve().parent / 'config'
 
 
 def module_names(directory):
-    return sorted(p.name for p in directory.iterdir() if p.is_dir() and p.name.isidentifier()
+    internal = {'control_bot'}
+    return sorted(p.name for p in directory.iterdir() if p.name not in internal
+                  and p.is_dir() and p.name.isidentifier()
                   and not p.name.startswith('_') and (p / '__init__.py').is_file())
 
 
