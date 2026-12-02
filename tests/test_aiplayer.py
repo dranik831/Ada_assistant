@@ -14,10 +14,96 @@ from aiohttp.test_utils import TestServer
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import module_system
+from llm import NormalizedMessage, UniversalAgent
 from modules import aiplayer
 from modules.aiplayer import bridge
 from modules.aiplayer.chat import GameChat
 from modules.aiplayer.local import LocalModel
+
+
+async def check_llm_fallback_priority():
+    class Provider:
+        def __init__(self, name, fail=False):
+            self.name = name
+            self.fail = fail
+            self.calls = 0
+
+        def __repr__(self):
+            return self.name
+
+        async def complete(self, **_kwargs):
+            self.calls += 1
+            if self.fail:
+                raise TimeoutError(self.name)
+            return NormalizedMessage(self.name, [])
+
+    agent = UniversalAgent.__new__(UniversalAgent)
+    agent.providers = [Provider('primary', fail=True), Provider('fallback')]
+    agent._provider_lock = asyncio.Lock()
+    agent._preferred_provider = 0
+    agent._preferred_remaining = 0
+    agent._turn_provider = ContextVar(f'test-llm-turn-{id(agent)}', default=None)
+    first_turn = True
+
+    async def run_one_completion(*_args, **_kwargs):
+        nonlocal first_turn
+        calls_this_turn = 2 if first_turn else 1
+        first_turn = False
+        result = None
+        for _ in range(calls_this_turn):
+            result = await agent._completion(messages=[])
+        return result
+    agent._run_turn = run_one_completion
+    with patch('llm.config.LLM_TIMEOUT_SECONDS', 2), patch('llm.config.LLM_STARTUP_TIMEOUT_SECONDS', 2), \
+            patch('llm.config.LLM_FALLBACK_MESSAGES', 3):
+        first = await agent.run_turn('', '')
+        assert first.content == 'fallback'
+        assert agent._preferred_remaining == 3
+        for expected_remaining in (2, 1, 0):
+            assert (await agent.run_turn('', '')).content == 'fallback'
+            assert agent._preferred_remaining == expected_remaining
+        assert (await agent.run_turn('', '')).content == 'fallback'
+        assert agent.providers[0].calls == 2
+        assert agent.providers[1].calls == 6
+
+
+async def check_startup_fallback_holds_for_configured_messages():
+    class Provider:
+        def __init__(self, name, calls):
+            self.name = name
+            self.calls = calls
+            self.fail = name == 'primary'
+
+        def __repr__(self):
+            return self.name
+
+        async def complete(self, **kwargs):
+            self.calls.append(self.name)
+            if self.fail:
+                raise TimeoutError(self.name)
+            return NormalizedMessage(self.name, [])
+
+    calls = []
+    agent = UniversalAgent.__new__(UniversalAgent)
+    agent.providers = [Provider('primary', calls), Provider('fallback', calls)]
+    agent._provider_lock = asyncio.Lock()
+    agent._preferred_provider = 0
+    agent._preferred_remaining = 0
+    agent._turn_provider = ContextVar(f'test-llm-turn-{id(agent)}', default=None)
+    async def run_one_completion(*_args, **_kwargs):
+        return await agent._completion(messages=[])
+    agent._run_turn = run_one_completion
+    with patch('llm.config.LLM_TIMEOUT_SECONDS', 2), patch('llm.config.LLM_STARTUP_TIMEOUT_SECONDS', 2), \
+            patch('llm.config.LLM_FALLBACK_MESSAGES', 3):
+        assert await agent.verify_connection()
+        assert calls == ['primary', 'fallback']
+        for _ in range(3):
+            assert (await agent.run_turn('', '')).content == 'fallback'
+        assert calls == ['primary', 'fallback', 'fallback', 'fallback', 'fallback']
+        agent.providers[0].fail = False
+        assert (await agent.run_turn('', '')).content == 'primary'
+        assert calls[-1] == 'primary'
+        assert agent._preferred_provider == 0 and agent._preferred_remaining == 0
 
 
 async def check_groq_request():
@@ -223,6 +309,8 @@ async def check_protocol():
 
 
 if __name__ == "__main__":
+    asyncio.run(check_llm_fallback_priority())
+    asyncio.run(check_startup_fallback_holds_for_configured_messages())
     asyncio.run(check_groq_request())
     asyncio.run(check_protocol())
     asyncio.run(check_game_chat())

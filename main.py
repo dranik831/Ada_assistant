@@ -6,6 +6,7 @@ import logging
 import re
 import json
 import random
+from time import perf_counter
 from collections import defaultdict
 from datetime import datetime
 from contextlib import AsyncExitStack
@@ -92,6 +93,8 @@ _chat_processing_locks = defaultdict(asyncio.Lock)
 # Исходящая очередь: все отправки вне обработчиков событий идут через один
 # воркер, чтобы разом обрабатывать FloodWait и не плодить параллельные запросы.
 _outgoing_queue: asyncio.Queue = asyncio.Queue(maxsize=200)
+_self_id = 0
+_self_username = ""
 
 async def _send_queued(item: dict):
     sent = await client.send_message(item["chat_id"], item["text"])
@@ -284,7 +287,7 @@ def may_join_group(chat_id: int) -> bool:
     return random.random() < config.GROUP_REPLY_PROBABILITY
 
 async def collect_group_batch(chat_id: int, item: dict) -> list | None:
-    """После первого сигнала собирает первое и следующие пять сообщений группы."""
+    """Briefly batches nearby group messages before responding."""
     async with _group_batch_locks[chat_id]:
         batch = _group_batches.get(chat_id)
         if batch:
@@ -300,7 +303,7 @@ async def collect_group_batch(chat_id: int, item: dict) -> list | None:
         _group_batches[chat_id] = batch
 
         async def finish_later():
-            await asyncio.sleep(max(4.0, config.MESSAGE_DEBOUNCE_SECONDS + 2.0))
+            await asyncio.sleep(max(0.8, config.MESSAGE_DEBOUNCE_SECONDS + 0.45))
             if not future.done():
                 future.set_result(list(batch["items"]))
             if _group_batches.get(chat_id) is batch:
@@ -347,7 +350,6 @@ async def on_incoming_message(event):
     if not text:
         return
 
-    me = await client.get_me()
     is_admin = await check_admin(sender)
 
     remember_match = re.match(r"^запомни\s*[:,-]?\s*(.+)$", text, flags=re.IGNORECASE | re.DOTALL)
@@ -392,8 +394,8 @@ async def on_incoming_message(event):
 
     # Сообщение, на которое отвечают, нужно в любом чате, а не только в группе.
     reply_msg = await event.get_reply_message() if event.is_reply else None
-    is_reply_to_me = bool(reply_msg and reply_msg.sender_id == me.id)
-    reply_desc = await describe_reply(reply_msg, me.id) if reply_msg else ""
+    is_reply_to_me = bool(reply_msg and reply_msg.sender_id == _self_id)
+    reply_desc = await describe_reply(reply_msg, _self_id) if reply_msg else ""
 
     if event.is_private:
         should_reply = True
@@ -410,7 +412,7 @@ async def on_incoming_message(event):
 
         clean_text = re.sub(r'[^\w\s]', ' ', text.lower())
         mentioned = False
-        if me.username and f"@{me.username.lower()}" in text.lower():
+        if _self_username and f"@{_self_username.lower()}" in text.lower():
             mentioned = True
         elif "ада" in clean_text.split():
             mentioned = True
@@ -484,6 +486,7 @@ async def on_incoming_message(event):
         r"\b(запомни|сохрани в память|запиши в память|запомнить|измени уважение|поменяй уважение|назначь категорию|поменяй категорию|измени категорию|измени настроение|поменяй настроение)\b",
         text.lower(),
     ))
+    response_started = perf_counter()
     async with _chat_processing_locks[chat_id]:
         async with client.action(chat_id, 'typing'):
             decision = await brain.process_interaction(
@@ -496,6 +499,7 @@ async def on_incoming_message(event):
                 current_message_ids=current_ids,
                 allow_browser=allow_browser,
             )
+    logger.debug("Chat response chat=%s completed in %.3fs", chat_id, perf_counter() - response_started)
 
 
     if decision.get("error"):
@@ -513,7 +517,6 @@ async def on_incoming_message(event):
     for reply_text in reply_messages[:6]:
         if not reply_text:
             continue
-        await asyncio.sleep(min(2.5, max(0.6, len(reply_text) * 0.02)))
         sent = await send_with_flood_wait(lambda rt=reply_text: event.reply(rt))
         await db.save_message(
             0, "ada", reply_text, chat_id=event.chat_id, sender_name="Ада",
@@ -571,6 +574,7 @@ async def main():
 
 
 async def run_ada(stop, ready):
+    global _self_id, _self_username
     logger.info("Процесс Ады запущен; инициализация базы данных")
     await db.init()
     logger.info(
@@ -585,6 +589,8 @@ async def run_ada(stop, ready):
     await client.start(phone=config.TG_PHONE)
     asyncio.create_task(outgoing_worker())
     me = await client.get_me()
+    _self_id = me.id
+    _self_username = me.username or ""
     saved_profile_name = await db.get_kv("normal_profile_name")
     if not saved_profile_name:
         saved_profile_name = me.first_name or config.NORMAL_NAME

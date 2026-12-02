@@ -44,6 +44,29 @@ assert CONFIG_FILE.read_bytes() == before
         assert json.loads((root / 'config/config.json').read_text('utf-8'))['modules']['demo']
 
 
+def test_existing_config_receives_fallback_default():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ('config.py', 'settings_store.py', 'process_lock.py'):
+            shutil.copy(ROOT / name, root)
+        config_dir = root / 'config'
+        config_dir.mkdir()
+        for name in ('defaults.json', '.env.example', 'personality.default.json'):
+            shutil.copy(ROOT / 'config' / name, config_dir)
+        (root / 'modules').mkdir()
+        current = json.loads((config_dir / 'defaults.json').read_text(encoding='utf-8'))
+        current['settings'].pop('LLM_FALLBACK_MESSAGES')
+        (config_dir / 'config.json').write_text(json.dumps(current), encoding='utf-8')
+        code = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+from settings_store import refresh
+assert refresh()['settings']['LLM_FALLBACK_MESSAGES'] == 20
+'''
+        subprocess.run([sys.executable, '-c', code, tmp], cwd=root.parent, check=True)
+
+
 if __name__ == '__main__':
     test_portable_config()
+    test_existing_config_receives_fallback_default()
     print('Portable configuration checks passed')

@@ -160,6 +160,14 @@ def refresh(changes=None):
             raise ValueError('Invalid control port')
         if not 1 <= settings['LLM_MAX_STEPS'] <= 50:
             raise ValueError('LLM_MAX_STEPS must be between 1 and 50')
+        if not 1 <= settings['LLM_FALLBACK_MESSAGES'] <= 1000:
+            raise ValueError('LLM_FALLBACK_MESSAGES must be between 1 and 1000')
+        if not 1 <= settings['LLM_TIMEOUT_SECONDS'] <= 120:
+            raise ValueError('LLM_TIMEOUT_SECONDS must be between 1 and 120')
+        if settings['LLM_STARTUP_TIMEOUT_SECONDS'] < 1:
+            raise ValueError('LLM_STARTUP_TIMEOUT_SECONDS must be positive')
+        if not 0.2 <= settings['MESSAGE_DEBOUNCE_SECONDS'] <= 10:
+            raise ValueError('MESSAGE_DEBOUNCE_SECONDS must be between 0.2 and 10')
         if set(settings['LLM_PROVIDERS']) - {'openai_compatible', 'gemini', 'anthropic'}:
             raise ValueError('Unknown LLM provider')
         result = {'settings': settings, 'modules': modules}

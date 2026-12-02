@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from time import perf_counter
 from datetime import datetime
 import config
 from database import Database
@@ -195,7 +196,10 @@ class Brain:
             f"=== НОВОЕ СООБЩЕНИЕ (на него ты отвечаешь) ===\n{incoming_text[:12000]}"
         )
 
+        started = perf_counter()
         decision = await self.agent.run_turn(system_prompt, user_payload)
+        logger.debug("Agent turn chat=%s completed in %.3fs (%d tool actions)",
+                     chat_id, perf_counter() - started, len(decision.get("actions", [])))
         if decision.get("error") and self.on_llm_error:
             try:
                 await self.on_llm_error(decision["error"], chat_id, user_id)

@@ -2,6 +2,8 @@
 
 import asyncio
 import sys
+from asyncio import Lock
+from contextvars import ContextVar
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -46,6 +48,10 @@ async def check_tool_isolation():
     tools.set_request_context(5, 5, True, allow_browser=True)
     agent = UniversalAgent.__new__(UniversalAgent)
     agent.tools = tools
+    agent._provider_lock = Lock()
+    agent._preferred_provider = 0
+    agent._preferred_remaining = 0
+    agent._turn_provider = ContextVar(f"browser-llm-turn-{id(agent)}", default=None)
     outside = AsyncMock()
     screenshot = AsyncMock(return_value="На странице видно заголовок.")
     click = AsyncMock(return_value="Проверка: появилось окно.")
