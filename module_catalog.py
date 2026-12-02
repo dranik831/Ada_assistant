@@ -12,6 +12,7 @@ from settings_store import MODULES_DIR, publish_module, refresh
 
 RELEASE = 'https://github.com/dranik831/Ada_assistant/releases/download/ada-modules/'
 MAX_ARCHIVE = 32 * 1024 * 1024
+INTERNAL_PACKAGES = {'control_bot'}
 
 
 def download(asset, limit):
@@ -34,7 +35,7 @@ def catalog():
                                             for key in ('id', 'asset', 'sha256')):
             raise ValueError('Invalid catalog entry')
         name = row['id']
-        if (not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', name) or name in result
+        if (not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', name) or name in INTERNAL_PACKAGES or name in result
                 or not re.fullmatch(r'[a-zA-Z0-9_-]+\.zip', row['asset'])
                 or not re.fullmatch(r'[a-f0-9]{64}', row['sha256'])):
             raise ValueError('Invalid or duplicate catalog entry')
@@ -46,7 +47,7 @@ def catalog():
 
 
 def install(name, row):
-    if not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', name):
+    if not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', name) or name in INTERNAL_PACKAGES:
         raise ValueError('Invalid package name')
     target = MODULES_DIR / name
     if target.exists():

@@ -1,7 +1,7 @@
 """Desktop lifecycle policy over Ada's existing child-process controller."""
 import asyncio
 
-from control_bot import AdaProcess
+from modules.control_bot import AdaProcess
 
 
 class Supervisor:

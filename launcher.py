@@ -15,7 +15,8 @@ from tkinter import messagebox
 import customtkinter as ctk
 
 import module_catalog
-from control_bot import LogTail
+import desktop_tray
+from modules.control_bot import LogTail
 from desktop_supervisor import Supervisor
 from process_lock import InstanceRunning, instance_lock
 from settings_store import CONFIG_DIR, DATA_DIR, ENV_FILE, LOGS_DIR, MODULES_DIR, _write, refresh, save_env
@@ -34,16 +35,21 @@ STATES = {
 
 
 class Launcher:
-    def __init__(self, root):
+    def __init__(self, root, *, start_hidden=False):
         self.root = root
+        if start_hidden:
+            root.withdraw()
         self.config = refresh()
         try:
             prefs = json.loads(PREFERENCES.read_text('utf-8'))
             self.language = prefs.get('language', 'ru')
             self.theme = prefs.get('theme', 'dark')
+            self.auto_start = prefs.get('auto_start') is True
         except (OSError, ValueError, AttributeError):
             self.language, self.theme = 'ru', 'dark'
+            self.auto_start = False
         self.catalog = {}
+        self.store_window = None
         self.tasks = queue.Queue()
         self.results = queue.Queue()
         self.downloads = ThreadPoolExecutor(max_workers=1)
@@ -52,17 +58,23 @@ class Launcher:
         self.exit_code = None
         self.busy = False
         self.closing = False
+        self.tray = None
         self.log_tail = LogTail(LOGS_DIR / 'ada.log', 64 * 1024)
         self.output_tail = LogTail(LOGS_DIR / 'launcher-worker.log', 32 * 1024, raw=True)
         self.log_rows = []
         root.title('Ada Desktop')
         root.geometry('1030x710')
         root.minsize(770, 540)
-        root.protocol('WM_DELETE_WINDOW', self.close)
+        root.protocol('WM_DELETE_WINDOW', self.hide_window if sys.platform == 'win32' else self.close)
         self.build()
+        if sys.platform == 'win32':
+            self.tray = desktop_tray.create_tray(lambda action: self.results.put(('tray', action)), self.tr)
+            self.tray.run_detached()
         self.worker_thread = threading.Thread(target=self.worker, daemon=True)
         self.worker_thread.start()
         root.after(180, self.tick)
+        if self.auto_start:
+            self.process_action('start')
 
     def tr(self, ru, en):
         return en if self.language == 'en' else ru
@@ -118,7 +130,6 @@ class Launcher:
                      text_color=INK, font=('Segoe UI', 19, 'bold')).pack(side='left')
         self.label(header, 'ada.desktop', size=19, bold=True).pack(side='left', padx=(10, 13))
         self.label(header, 'dranik.studio', muted=True).pack(side='left')
-        self.button(header, '⚙ ' + self.tr('Параметры', 'Preferences'), self.preferences).pack(side='right')
         accent = tk.Canvas(self.root, height=3, highlightthickness=0, bg=self.bg)
         accent.pack(fill='x', padx=24, pady=(0, 16))
 
@@ -145,7 +156,8 @@ class Launcher:
         pages = ((self.tr('Управление', 'Control'), self.control_page),
                  (self.tr('Конфиг', 'Configuration'), self.config_page),
                  ('.env', self.env_page), (self.tr('Логи', 'Logs'), self.logs_page),
-                 (self.tr('Модули', 'Modules'), self.modules_page))
+                 (self.tr('Модули', 'Modules'), self.modules_page),
+                 (self.tr('Настройки', 'Settings'), self.preferences_page))
         self.tab_names = [title for title, _ in pages]
         for title, build in pages:
             page = ctk.CTkFrame(self.tabs.add(title), fg_color='transparent')
@@ -200,33 +212,78 @@ class Launcher:
                 return 'break'
             widget = widget.master
 
-    def preferences(self):
-        dialog = ctk.CTkToplevel(self.root, fg_color=self.bg)
-        dialog.title(self.tr('Параметры', 'Preferences'))
-        dialog.transient(self.root)
-        panel = ctk.CTkFrame(dialog, fg_color='transparent')
-        panel.pack(fill='both', expand=True, padx=20, pady=20)
+    def preferences_page(self, page):
+        panel = self.scroller(page)
         theme = tk.StringVar(value=self.theme)
         lang = tk.StringVar(value=self.language)
         for label, variable, options in ((self.tr('Тема', 'Theme'), theme, ('dark', 'light')),
                                          (self.tr('Язык', 'Language'), lang, ('ru', 'en'))):
             self.label(panel, label).pack(anchor='w')
-            self.menu(panel, variable, options).pack(fill='x', pady=(2, 10))
-        links = ctk.CTkFrame(panel, fg_color='transparent')
-        links.pack(fill='x', pady=8)
-        for label, url in LINKS.items():
-            self.button(links, label, lambda url=url: webbrowser.open(url)).pack(side='left', padx=3)
+            self.menu(panel, variable, options, width=180).pack(anchor='w', pady=(2, 10))
 
         def save():
             if not self.confirm_discard():
                 return
-            _write(PREFERENCES, json.dumps({'theme': theme.get(), 'language': lang.get()}, indent=2) + '\n')
+            self.save_preferences(theme.get(), lang.get(), self.auto_start)
             current = self.tab_names.index(self.tabs.get())
             self.theme, self.language = theme.get(), lang.get()
-            dialog.destroy()
             self.build(current)
+            if self.tray is not None:
+                self.tray.update_menu()
 
-        self.button(panel, self.tr('Сохранить', 'Save'), lambda: self.perform(save), primary=True).pack(anchor='e')
+        self.button(panel, self.tr('Сохранить оформление', 'Save appearance'), lambda: self.perform(save), primary=True).pack(anchor='w')
+        self.label(panel, self.tr('Запуск', 'Startup'), size=19, bold=True).pack(anchor='w', pady=(18, 4))
+        auto_start = tk.BooleanVar(value=self.auto_start)
+
+        def toggle_auto_start():
+            desired = auto_start.get()
+            def save_toggle():
+                self.save_preferences(self.theme, self.language, desired)
+                self.auto_start = desired
+            self.perform(save_toggle)
+            auto_start.set(self.auto_start)
+
+        self.switch(panel, auto_start, self.tr('Запускать Аду автоматически при открытии приложения',
+                                               'Start Ada automatically when the app opens'), toggle_auto_start).pack(anchor='w', pady=(0, 8))
+        if sys.platform == 'win32':
+            startup_label = tk.StringVar()
+
+            def update_startup_label():
+                startup_label.set(self.tr('Убрать из автозапуска', 'Remove from Windows startup') if desktop_tray.startup_enabled()
+                                  else self.tr('Добавить в автозапуск', 'Add to Windows startup'))
+
+            def toggle_startup():
+                desktop_tray.set_startup(not desktop_tray.startup_enabled())
+                update_startup_label()
+
+            update_startup_label()
+            self.button(panel, '', lambda: self.perform(toggle_startup), textvariable=startup_label).pack(anchor='w')
+        links = ctk.CTkFrame(panel, fg_color='transparent')
+        links.pack(fill='x', pady=(16, 8))
+        for label, url in LINKS.items():
+            self.button(links, label, lambda url=url: webbrowser.open(url)).pack(side='left', padx=3)
+        self.button(panel, self.tr('Выйти из приложения', 'Exit application'), self.close).pack(anchor='w', pady=(8, 4))
+
+    @staticmethod
+    def save_preferences(theme, language, auto_start):
+        _write(PREFERENCES, json.dumps({'theme': theme, 'language': language, 'auto_start': auto_start}, indent=2) + '\n')
+
+    def hide_window(self):
+        self.root.withdraw()
+
+    def tray_action(self, action):
+        if self.closing:
+            return
+        if action == 'show':
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        elif action == 'exit':
+            if self.root.state() == 'withdrawn' and (self.config_dirty() or self.env_dirty()):
+                self.tray_action('show')
+            self.close()
+        elif self.process_buttons[action].cget('state') == 'normal':
+            self.process_action(action)
 
     def control_page(self, page):
         self.label(page, self.tr('Состояние Ады', 'Ada status'), muted=True).pack(anchor='w')
@@ -447,8 +504,11 @@ class Launcher:
         self.logs.see('end') if follow else self.logs.yview_moveto(position)
 
     def modules_page(self, page):
-        self.button(page, self.tr('↻ Обновить каталог GitHub', '↻ Refresh GitHub catalog'),
-                    lambda: self.download('catalog', module_catalog.catalog)).pack(anchor='w', pady=(0, 10))
+        toolbar = ctk.CTkFrame(page, fg_color='transparent')
+        toolbar.pack(fill='x', pady=(0, 10))
+        self.label(toolbar, self.tr('Установленные модули', 'Installed modules'), size=19, bold=True).pack(side='left')
+        self.button(toolbar, self.tr('Открыть магазин', 'Open module store'),
+                    self.open_module_store, primary=True).pack(side='right')
         self.module_body = self.scroller(page)
         self.module_cards()
 
@@ -457,9 +517,9 @@ class Launcher:
             child.destroy()
         self.card_flags = {}
         installed = {name for name in self.config['modules'] if (MODULES_DIR / name / '__init__.py').is_file()}
-        if not (installed or self.catalog):
+        if not installed:
             self.label(self.module_body, self.tr('Нет модулей', 'No modules'), muted=True).pack(anchor='w')
-        for name in sorted(installed | self.catalog.keys()):
+        for name in sorted(installed):
             row = ctk.CTkFrame(self.module_body, fg_color=self.surface, border_color=self.line,
                                border_width=1, corner_radius=22)
             row.pack(fill='x', pady=(0, 6), padx=(0, 12))
@@ -467,13 +527,60 @@ class Launcher:
             row.columnconfigure(0, weight=1)
             title = self.label(row, metadata.get('title') or name, size=16, bold=True, wraplength=460, justify='left')
             title.grid(row=0, column=0, sticky='w', padx=(16, 8), pady=10)
+            value = tk.BooleanVar(value=self.config['modules'].get(name, False))
+            self.card_flags[name] = value
+            control = self.switch(row, value, self.tr('Включён', 'Enabled'),
+                                  lambda name=name, value=value: self.toggle(name, value.get()))
+            control.grid(row=0, column=1, sticky='e', padx=(0, 16), pady=10)
+            description = metadata.get('description', '')
+            if description:
+                self.label(row, description, muted=True, wraplength=475, justify='left').grid(
+                    row=1, column=0, columnspan=2, sticky='w', padx=16, pady=(0, 10))
+
+    def open_module_store(self):
+        if self.store_window is not None and self.store_window.winfo_exists():
+            self.store_window.deiconify()
+            self.store_window.lift()
+            return
+        window = ctk.CTkToplevel(self.root, fg_color=self.bg)
+        self.store_window = window
+        window.title(self.tr('Магазин модулей', 'Module store'))
+        window.geometry('720x560')
+        window.minsize(520, 400)
+        window.protocol('WM_DELETE_WINDOW', window.withdraw)
+        header = ctk.CTkFrame(window, fg_color='transparent')
+        header.pack(fill='x', padx=20, pady=(18, 10))
+        self.label(header, self.tr('Каталог модулей', 'Module catalog'), size=20, bold=True).pack(side='left')
+        self.button(header, self.tr('Обновить каталог', 'Refresh catalog'),
+                    lambda: self.download('catalog', module_catalog.catalog)).pack(side='right')
+        self.store_body = self.scroller(window)
+        self.store_body.pack(fill='both', expand=True, padx=20, pady=(0, 16))
+        self.render_store()
+        if not self.catalog and not self.catalog_busy:
+            self.download('catalog', module_catalog.catalog)
+
+    def render_store(self):
+        if not hasattr(self, 'store_body') or not self.store_body.winfo_exists():
+            return
+        for child in self.store_body.winfo_children():
+            child.destroy()
+        if not self.catalog:
+            text = self.tr('Каталог ещё не загружен.', 'Catalog has not been loaded.')
+            self.label(self.store_body, text, muted=True).pack(anchor='w')
+            return
+        installed = {name for name in self.config['modules'] if (MODULES_DIR / name / '__init__.py').is_file()}
+        for name, metadata in sorted(self.catalog.items()):
+            row = ctk.CTkFrame(self.store_body, fg_color=self.surface, border_color=self.line,
+                               border_width=1, corner_radius=22)
+            row.pack(fill='x', pady=(0, 8), padx=(0, 12))
+            row.columnconfigure(0, weight=1)
+            self.label(row, metadata.get('title') or name, size=16, bold=True,
+                       wraplength=440, justify='left').grid(row=0, column=0, sticky='w', padx=(16, 8), pady=10)
             if name in installed:
-                value = tk.BooleanVar(value=self.config['modules'][name])
-                self.card_flags[name] = value
-                control = self.switch(row, value, self.tr('Включён', 'Enabled'),
-                                      lambda name=name, value=value: self.toggle(name, value.get()))
+                control = self.label(row, self.tr('Скачан', 'Downloaded'), muted=True)
             else:
-                control = self.button(row, self.tr('↓ Установить', '↓ Install'), lambda name=name: self.install(name))
+                control = self.button(row, self.tr('Скачать', 'Download'),
+                                      lambda name=name: self.install(name), primary=True)
             control.grid(row=0, column=1, sticky='e', padx=(0, 16), pady=10)
             description = metadata.get('description', '')
             if description:
@@ -481,7 +588,9 @@ class Launcher:
                     row=1, column=0, columnspan=2, sticky='w', padx=16, pady=(0, 10))
 
     def install(self, name):
-        if messagebox.askyesno('GitHub', self.tr(f'Установить {name} из релиза автора?', f'Install {name} from the author’s release?'), parent=self.root):
+        if name not in self.catalog:
+            return
+        if messagebox.askyesno('GitHub', self.tr(f'Скачать модуль {name}?', f'Download module {name}?'), parent=self.store_window):
             self.download('installed', lambda: module_catalog.install(name, self.catalog[name]))
 
     def download(self, kind, function):
@@ -513,6 +622,9 @@ class Launcher:
                                 'Saved. Process settings apply after restart.'))
 
     def error(self, text):
+        if self.tray is not None and self.root.state() == 'withdrawn':
+            self.status.set(text)
+            return
         messagebox.showerror('Ada Desktop', text, parent=self.root)
 
     def perform(self, function):
@@ -524,7 +636,11 @@ class Launcher:
     def tick(self):
         while not self.results.empty():
             kind, value = self.results.get_nowait()
-            if kind == 'state':
+            if kind == 'tray':
+                self.tray_action(value)
+                if not self.root.winfo_exists():
+                    return
+            elif kind == 'state':
                 self.state, self.exit_code, finished = value
                 if finished and not self.closing:
                     self.busy = False
@@ -542,8 +658,10 @@ class Launcher:
                 if kind == 'catalog':
                     self.catalog = value
                     self.module_cards()
+                    self.render_store()
                 elif kind == 'installed':
                     self.perform(self.add_installed)
+                    self.render_store()
                 else:
                     self.error(value)
             elif kind == 'error':
@@ -574,6 +692,8 @@ class Launcher:
             return
         self.downloads.shutdown(wait=False, cancel_futures=True)
         self.closing = True
+        if self.tray is not None:
+            self.tray.stop()
         self.busy = True
         self.render_state()
         if not self.worker_thread.is_alive():
@@ -585,12 +705,16 @@ class Launcher:
 
 def main():
     root = ctk.CTk()
+    start_hidden = sys.platform == 'win32' and '--tray' in sys.argv[1:]
+    if start_hidden:
+        root.withdraw()
     try:
         with instance_lock(DATA_DIR / 'launcher.lock'):
-            Launcher(root)
+            Launcher(root, start_hidden=start_hidden)
             root.mainloop()
     except InstanceRunning:
-        messagebox.showinfo('Ada Desktop', 'Лаунчер уже открыт. / Launcher is already open.', parent=root)
+        if not start_hidden:
+            messagebox.showinfo('Ada Desktop', 'Лаунчер уже открыт. / Launcher is already open.', parent=root)
         root.destroy()
     except Exception as exc:
         messagebox.showerror('Ada Desktop', str(exc), parent=root)

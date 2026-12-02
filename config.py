@@ -59,8 +59,10 @@ LLM_MODEL = setting("LLM_MODEL", "gpt-4o-mini").strip()
 ANTHROPIC_API_KEY = setting("ANTHROPIC_API_KEY", "").strip()
 ANTHROPIC_MODEL = setting("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip()
 ANTHROPIC_BASE_URL = setting("ANTHROPIC_BASE_URL", "https://api.anthropic.com").strip()
-LLM_TIMEOUT_SECONDS = max(5, int(setting("LLM_TIMEOUT_SECONDS", "45")))
-LLM_STARTUP_TIMEOUT_SECONDS = max(3, int(setting("LLM_STARTUP_TIMEOUT_SECONDS", "12")))
+LLM_TIMEOUT_SECONDS = max(1, min(120, int(setting("LLM_TIMEOUT_SECONDS", "2"))))
+LLM_STARTUP_TIMEOUT_SECONDS = max(1, min(120, int(setting("LLM_STARTUP_TIMEOUT_SECONDS", "2"))))
+LLM_MAX_STEPS = max(1, min(50, int(setting("LLM_MAX_STEPS", "10"))))
+LLM_FALLBACK_MESSAGES = max(1, min(1000, int(setting("LLM_FALLBACK_MESSAGES", "20"))))
 
 _KNOWN_LLM_PROVIDERS = {"gemini", "openai_compatible", "anthropic"}
 
@@ -114,7 +116,7 @@ AUTONOMY_ENABLED = setting("AUTONOMY_ENABLED", "true").lower() == "true"
 GROUP_AUTONOMY_ENABLED = setting("GROUP_AUTONOMY_ENABLED", "true").lower() == "true"
 GROUP_REPLY_PROBABILITY = max(0.0, min(1.0, float(setting("GROUP_REPLY_PROBABILITY", "0.08"))))
 GROUP_REPLY_COOLDOWN_MINUTES = max(1, int(setting("GROUP_REPLY_COOLDOWN_MINUTES", "20")))
-MESSAGE_DEBOUNCE_SECONDS = max(0.5, float(setting("MESSAGE_DEBOUNCE_SECONDS", "3")))
+MESSAGE_DEBOUNCE_SECONDS = max(0.2, float(setting("MESSAGE_DEBOUNCE_SECONDS", "0.35")))
 SECRETARY_ENABLED = setting("SECRETARY_ENABLED", "true").lower() == "true"
 CALENDAR_FILE = BASE_DIR / setting("CALENDAR_FILE", "data/calendar.json")
 SCHEDULE_FILE = BASE_DIR / setting("SCHEDULE_FILE", "data/schedule.json")

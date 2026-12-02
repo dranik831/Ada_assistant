@@ -1,6 +1,9 @@
+import asyncio
 import json
 import logging
 import re
+from contextvars import ContextVar
+from time import perf_counter
 from urllib.parse import urlsplit
 
 from openai import AsyncOpenAI
@@ -11,6 +14,7 @@ import config
 import module_system
 
 logger = logging.getLogger("Ada.LLM")
+_NO_TURN = object()
 
 
 class NormalizedMessage:
@@ -158,6 +162,10 @@ class UniversalAgent:
                 "Нет ни одного настроенного провайдера LLM. Заполните LLM_PROVIDERS и ключи в .env."
             )
         self.providers = [_Provider(settings) for settings in config.LLM_PROVIDER_CHAIN]
+        self._provider_lock = asyncio.Lock()
+        self._preferred_provider = 0
+        self._preferred_remaining = 0
+        self._turn_provider = ContextVar(f"ada-llm-provider-{id(self)}", default=_NO_TURN)
 
         # Обратная совместимость с местами, которые читают provider/base_url/model напрямую.
         self.provider = self.providers[0].kind
@@ -182,29 +190,63 @@ class UniversalAgent:
 
     async def _completion(self, *, startup=False, messages, tools=None, temperature=0.6,
                           max_tokens=None) -> NormalizedMessage:
-        """Пробует провайдеров по очереди в порядке приоритета; любая ошибка — к следующему."""
-        timeout_override = config.LLM_STARTUP_TIMEOUT_SECONDS if startup else None
+        """Use the last healthy fallback briefly, then retry the configured priority order."""
+        timeout_override = config.LLM_STARTUP_TIMEOUT_SECONDS if startup else config.LLM_TIMEOUT_SECONDS
+        turn_provider = self._turn_provider.get()
+        async with self._provider_lock:
+            preferred = (
+                turn_provider if turn_provider is not _NO_TURN else
+                (self._preferred_provider if self._preferred_remaining else None)
+            )
+            order = ([preferred] if preferred is not None else []) + [
+                index for index in range(len(self.providers)) if index != preferred
+            ]
+
         last_exc = None
-        for i, provider in enumerate(self.providers):
+        for index in order:
+            provider = self.providers[index]
+            started = perf_counter()
             try:
                 response = await provider.complete(
                     messages=messages, tools=tools, temperature=temperature,
                     max_tokens=max_tokens, timeout_override=timeout_override,
                 )
+                async with self._provider_lock:
+                    if index > 0 and (preferred is None or index != preferred):
+                        self._preferred_provider = index
+                        self._preferred_remaining = config.LLM_FALLBACK_MESSAGES
+                        if turn_provider is not _NO_TURN:
+                            self._turn_provider.set(index)
+                        logger.warning(
+                            "Провайдер %s временно выбран после сбоя приоритетных провайдеров на следующие %s сообщений",
+                            provider, self._preferred_remaining,
+                        )
                 logger.debug("Ответ LLM получен от %s", provider)
+                logger.debug("LLM %s completed in %.3fs", provider, perf_counter() - started)
                 return response
             except Exception as exc:
                 last_exc = exc
-                if i + 1 < len(self.providers):
+                logger.debug("LLM %s failed after %.3fs (%s)", provider,
+                             perf_counter() - started, type(exc).__name__)
+                async with self._provider_lock:
+                    if index == self._preferred_provider:
+                        self._preferred_provider = 0
+                        self._preferred_remaining = 0
+                    if turn_provider is not _NO_TURN and turn_provider == index:
+                        self._turn_provider.set(None)
+                next_provider = next((self.providers[next_index] for next_index in order[order.index(index) + 1:]), None)
+                if next_provider:
                     logger.warning("Провайдер %s недоступен (%s: %s); переключаюсь на %s",
-                                   provider, type(exc).__name__, exc, self.providers[i + 1])
+                                   provider, type(exc).__name__, exc, next_provider)
                 continue
         raise last_exc
 
     async def verify_connection(self) -> bool:
         try:
-            resp = await self._completion(startup=True, messages=[{"role": "user", "content": "ping"}], max_tokens=5)
-            logger.info("LLM API успешно ответил (provider=%s)", self.providers[0])
+            await self._completion(startup=True, messages=[{"role": "user", "content": "ping"}], max_tokens=5)
+            async with self._provider_lock:
+                provider = self.providers[self._preferred_provider]
+            logger.info("LLM API успешно ответил (provider=%s)", provider)
             return True
         except Exception as e:
             logger.error(f"Сбой подключения ко всем LLM-провайдерам ({[str(p) for p in self.providers]}): {e}")
@@ -256,7 +298,22 @@ class UniversalAgent:
         specs.extend(module_system.registry().tool_specs_for("telegram_tools"))
         return specs
 
-    async def run_turn(self, system_prompt: str, user_prompt: str, max_steps: int = 6) -> dict:
+    async def run_turn(self, system_prompt: str, user_prompt: str, max_steps: int | None = None) -> dict:
+        async with self._provider_lock:
+            preferred = self._preferred_provider if self._preferred_remaining else None
+            if preferred is not None:
+                self._preferred_remaining -= 1
+            else:
+                self._preferred_provider = 0
+        token = self._turn_provider.set(preferred)
+        try:
+            return await self._run_turn(system_prompt, user_prompt, max_steps)
+        finally:
+            self._turn_provider.reset(token)
+
+    async def _run_turn(self, system_prompt: str, user_prompt: str, max_steps: int | None = None) -> dict:
+        if max_steps is None:
+            max_steps = config.LLM_MAX_STEPS
         browser_specs = module_system.registry().tool_specs_for("browser_control") if self.tools.browser_allowed() else []
         game_specs = module_system.registry().tool_specs_for("aiplayer") if self.tools.aiplayer_allowed() else []
         game_shortcuts = [spec for spec in game_specs if spec["function"]["name"] in {"aiplayer_inventory", "aiplayer_plan"}]
@@ -303,9 +360,7 @@ class UniversalAgent:
         # Живут только до конца текущего ответа — следующее сообщение начинается заново.
         unlocked_specs: list[dict] = []
 
-        for step in range(max(max_steps, 10) if browser_specs else max_steps):
-            if step >= max_steps and not browser_turn:
-                break
+        for _ in range(max_steps):
             try:
                 msg = await self._completion(
                     messages=messages,
