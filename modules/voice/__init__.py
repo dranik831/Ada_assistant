@@ -4,11 +4,11 @@ from module_system import HOOK_AUDIO_RECORDER, HOOK_STARTUP, HOOK_TRANSCRIBE, Mo
 
 from .audio import AudioDevice, WindowsAudio
 from .recorder import Recorder
-from .rime import Rime, RimeError
+from .silero_tts import SileroError, SileroTTS
 from .transcribe import preload, transcribe
 
-DESCRIPTION = "голос: запись, распознавание и озвучивание через Rime"
-VERSION = "1.1"
+DESCRIPTION = "голос: запись, распознавание Whisper и озвучивание Silero"
+VERSION = "1.2"
 DEFAULT_ENABLED = True
 
 __all__ = ["Recorder", "preload", "transcribe", "setup"]
@@ -17,6 +17,7 @@ __all__ = ["Recorder", "preload", "transcribe", "setup"]
 def setup(ctx: ModuleContext) -> None:
     cfg = ctx.config
     device: AudioDevice = WindowsAudio()
+    tts = SileroTTS()
 
     def allowed() -> bool:
         return ctx.tools is not None and ctx.tools.is_live_owner_request()
@@ -25,15 +26,13 @@ def setup(ctx: ModuleContext) -> None:
         if not allowed():
             return 'Озвучивание доступно только владельцу в личном чате или локальном меню.'
         try:
-            wav = await Rime(cfg.setting('RIME_API_KEY', '')).synthesize(
-                text.strip(), cfg.setting('VOICE_TTS_LANGUAGE', 'en').strip(),
-                cfg.setting('VOICE_TTS_SPEAKER', 'astra').strip(),
-                float(cfg.setting('VOICE_TTS_TIME_SCALE', '1.0')),
+            wav = await tts.synthesize(
+                text.strip(), cfg.setting('VOICE_TTS_SPEAKER', 'baya').strip().lower(),
             )
             await device.play(wav)
             return 'Текст озвучен.'
-        except (OSError, ValueError, RuntimeError) as exc:
-            detail = str(exc) if isinstance(exc, RimeError) else type(exc).__name__
+        except (OSError, ValueError, RuntimeError, ImportError) as exc:
+            detail = str(exc) if isinstance(exc, SileroError) else type(exc).__name__
             return f'Не удалось озвучить текст: {detail}'
 
     async def listen(seconds: int | None = None) -> str:
@@ -44,14 +43,11 @@ def setup(ctx: ModuleContext) -> None:
                 seconds = int(cfg.setting('VOICE_RECORD_SECONDS', '5'))
             if type(seconds) is not int or not 1 <= seconds <= 15:
                 return 'Длительность записи должна быть целым числом от 1 до 15 секунд.'
-            if cfg.WHISPER_MODE == 'rime' and not cfg.setting('RIME_API_KEY', '').strip():
-                return 'Укажи RIME_API_KEY в .env.'
             wav = await device.record(seconds)
             text = await transcribe(wav)
             return f'Распознанная речь: {text}' if text else 'В записи не удалось распознать речь.'
-        except (OSError, ValueError, RuntimeError) as exc:
-            detail = str(exc) if isinstance(exc, RimeError) else type(exc).__name__
-            return f'Не удалось записать или распознать речь: {detail}'
+        except (OSError, ValueError, RuntimeError, ImportError) as exc:
+            return f'Не удалось записать или распознать речь: {type(exc).__name__}'
 
     async def on_startup() -> None:
         preload()
@@ -60,8 +56,8 @@ def setup(ctx: ModuleContext) -> None:
     ctx.register_hook(HOOK_TRANSCRIBE, transcribe)
     ctx.register_hook(HOOK_AUDIO_RECORDER, Recorder)
     ctx.register_tool('voice_speak', speak,
-                      'Озвучить текст на выбранном языке через аудиоустройство владельца. '
-                      'Только по явной просьбе владельца; русский в Rime Coda недоступен.',
+                      'Озвучить русский текст через аудиоустройство владельца. '
+                      'Только по явной просьбе владельца.',
                       {'text': {'type': 'string'}}, required=['text'])
     ctx.register_tool('voice_listen', listen,
                       'Записать речь с аудиоустройства владельца и вернуть текст. '

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -39,6 +40,7 @@ MODULE_SETTINGS = {
     'voice': ('VOICE_', 'WHISPER_', 'RIME_'),
 }
 DISABLED_ENV = '# ada-disabled: '
+RETIRED_VOICE_SETTINGS = {'VOICE_STT_LANGUAGE', 'VOICE_TTS_LANGUAGE', 'VOICE_TTS_TIME_SCALE'}
 
 
 def module_names(directory):
@@ -103,6 +105,8 @@ def module_setting_owners(key):
 
 
 def setting_enabled(key, modules):
+    if key.startswith('RIME_'):
+        return False
     owners = module_setting_owners(key)
     return not owners or any(modules.get(name, False) for name in owners)
 
@@ -189,6 +193,7 @@ def refresh(changes=None):
     with _locked():
         defaults = json.loads((RESOURCES / 'defaults.json').read_text('utf-8'))['settings']
         old = json.loads(CONFIG_FILE.read_text('utf-8-sig')) if CONFIG_FILE.exists() else {}
+        original_config = deepcopy(old)
         settings = defaults.copy()
         modules = {}
         names = module_names(MODULES_DIR)
@@ -223,6 +228,14 @@ def refresh(changes=None):
             raise ValueError('Expected settings or modules')
         if not all(isinstance(group, dict) for group in changes.values()):
             raise ValueError('Expected JSON objects')
+        for group in ('settings', 'disabled_settings'):
+            previous = old.get(group, {})
+            for key in RETIRED_VOICE_SETTINGS:
+                previous.pop(key, None)
+            if previous.get('WHISPER_MODE') == 'rime':
+                previous['WHISPER_MODE'] = 'local'
+            if previous.get('VOICE_TTS_SPEAKER') == 'astra':
+                previous['VOICE_TTS_SPEAKER'] = defaults['VOICE_TTS_SPEAKER']
         settings.update(old.get('disabled_settings', {}))
         settings.update(old.get('settings', {}))
         settings.update(changes.get('settings', {}))
@@ -272,7 +285,7 @@ def refresh(changes=None):
             raise ValueError('Both .env files exist and differ; reconcile locally before migration')
         if current_env != updated_env:
             _write(ENV_FILE, updated_env)
-        if stored != old:
+        if stored != original_config:
             _write(CONFIG_FILE, json.dumps(stored, ensure_ascii=False, indent=2) + '\n')
         if migrating:
             legacy.unlink()

@@ -51,7 +51,7 @@
   * `modules/secretary` — личный календарь, импортированное расписание, напоминания, запросы на встречу.
   * `modules/email` — чтение почты Создателя по IMAP и уведомления о важных письмах.
   * `modules/vision` — описание фото и стикеров в чатах, инструмент `look_at_screen` (скриншот экрана Создателя); по умолчанию через основной LLM-провайдер, при необходимости — через отдельную vision-модель (`VISION_BASE_URL`).
-  * `modules/voice` — запись с микрофона, распознавание через Rime или Whisper и озвучивание через Rime Coda. [Настройка голоса](modules/README.md#voice).
+  * `modules/voice` — запись с микрофона, распознавание через Whisper medium и русская озвучка через Silero TTS. [Настройка голоса](modules/README.md#voice).
   * `modules/minecraft` — RCON-команды на сервере Minecraft (`send_minecraft_command`, `send_minecraft_chat`) и автономное общение в игровом чате: следит за `logs/latest.log`, отвечает игрокам так же, как в группах Telegram.
   * `modules/aiplayer` — управление игровым персонажем через мод AIplayer. [Настройка и команды](modules/README.md#aiplayer).
 
