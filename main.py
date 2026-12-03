@@ -24,9 +24,10 @@ from llm import UniversalAgent
 from brain import Brain, format_message_line
 import module_system
 from autonomy import AutonomyEngine
-from control_channel import serve
+from control_channel import RESTART_EXIT_CODE, serve
 from control_edit import make_editor
 from process_lock import InstanceRunning, instance_lock
+from settings_store import CONTROL_BOT, refresh
 
 logging.basicConfig(
     level=config.setting("ADA_LOG_LEVEL", "INFO").upper(),
@@ -564,13 +565,22 @@ async def on_raw_event(update):
 
 async def main():
     stop, ready = asyncio.Event(), asyncio.Event()
+    restart = asyncio.Event()
     async with AsyncExitStack() as stack:
         endpoint = os.environ.pop("ADA_CONTROL_ENDPOINT", "")
         token = os.environ.pop("ADA_CONTROL_SECRET", "")
-        if endpoint and token:
+        bot_enabled = refresh()['modules'].get(CONTROL_BOT)
+        if (endpoint and token) or bot_enabled:
             editor = make_editor(db, emotions, personality, modules, agent, tools, stop)
+        if endpoint and token:
             await stack.enter_async_context(serve(Path(endpoint), token, editor, stop, ready))
+        if bot_enabled:
+            from modules.control_bot import RunningAda, auto_start
+            supervised = (endpoint and token) or os.getenv('ADA_SUPERVISED') == '1'
+            await stack.enter_async_context(auto_start(RunningAda(editor, stop, ready, restart if supervised else None)))
         await run_ada(stop, ready)
+    if restart.is_set():
+        return RESTART_EXIT_CODE
 
 
 async def run_ada(stop, ready):
@@ -631,6 +641,6 @@ async def run_ada(stop, ready):
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        sys.exit(asyncio.run(main()))
     except KeyboardInterrupt:
         print("\n[!] Остановка системы.")

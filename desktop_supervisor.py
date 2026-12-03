@@ -1,6 +1,7 @@
 """Desktop lifecycle policy over Ada's existing child-process controller."""
 import asyncio
 
+from control_channel import RESTART_EXIT_CODE
 from modules.control_bot import AdaProcess
 
 
@@ -56,13 +57,14 @@ class Supervisor:
                 self.enabled = False
                 self.state = 'stopped'
                 return
-            self.failures += 1
-            if self.failures >= 5:
-                self.enabled = False
-                self.state = 'failed'
-                return
-            self.retry_at = now + 5 * 2 ** (self.failures - 1)
-            self.state = 'retry'
+            if self.exit_code != RESTART_EXIT_CODE:
+                self.failures += 1
+                if self.failures >= 5:
+                    self.enabled = False
+                    self.state = 'failed'
+                    return
+                self.retry_at = now + 5 * 2 ** (self.failures - 1)
+                self.state = 'retry'
         if now >= self.retry_at:
             try:
                 await self.ada.start()

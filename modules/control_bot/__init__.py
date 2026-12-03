@@ -1,4 +1,4 @@
-"""Telegram Bot API controller. Does not import or start Ada on its own."""
+"""Telegram Bot API controller for Ada and its standalone supervisor."""
 import asyncio
 import ipaddress
 import logging
@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from collections import deque
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -24,7 +25,8 @@ from control_channel import request
 from control_web import EnvEditor, make_app, parse_ids
 from process_lock import InstanceRunning, instance_lock
 
-from settings_store import BASE_DIR as ROOT, DATA_DIR as DATA, ENV_FILE, LOGS_DIR, RESOURCES, refresh
+from settings_store import (BASE_DIR as ROOT, CONTROL_BOT, DATA_DIR as DATA, ENV_FILE, LOGS_DIR,
+                            RESOURCES, env_values_for_redaction, refresh)
 
 LOG = LOGS_DIR / "ada.log"
 LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -179,10 +181,10 @@ async def relay_logs(bot, subscriptions, token, allowed, history):
         try:
             rows = await asyncio.to_thread(tail.read)
             if rows:
-                env = dotenv_values(ENV_FILE, interpolate=False)
+                env = env_values_for_redaction(ENV_FILE.read_text('utf-8'))
                 secret_values = {token}
                 secret_values.update(
-                    value for key, value in (env | os.environ).items()
+                    value for key, value in (*env, *os.environ.items())
                     if value and len(value) >= 4 and re.search(r"KEY|TOKEN|PASSWORD|SECRET|HASH|PHONE|CREDENTIAL|COOKIE|SESSION", key, re.I)
                 )
                 for value in sorted(secret_values, key=len, reverse=True):
@@ -272,9 +274,66 @@ def make_dispatcher(allowed, ada, subscriptions, miniapp_url=""):
     return dp
 
 
-async def main():
-    settings = refresh()['settings'] | dotenv_values(ENV_FILE, interpolate=False)
+class RunningAda:
+    def __init__(self, editor, stop, ready, restart):
+        self.editor, self.stop, self.ready, self.restart = editor, stop, ready, restart
+        self.edit_lock = asyncio.Lock()
+
+    def alive(self):
+        return not self.stop.is_set()
+
+    async def status(self):
+        if self.stop.is_set():
+            return "Ада останавливается."
+        return "Ада в сети." if self.ready.is_set() else "Ада запускается."
+
+    async def call(self, command, actor, timeout=5):
+        if not self.ready.is_set() or not self.alive():
+            return await self.status()
+        async with self.edit_lock:
+            return await asyncio.wait_for(self.editor(command, actor), timeout)
+
+    async def manage(self, action, actor):
+        if action == "maintenance":
+            return await self.call("техработы", actor)
+        if action == "restart":
+            if self.restart is None:
+                return "Для перезапуска из Telegram запусти Аду через лаунчер или run.py."
+            self.restart.set()
+        if action in {"stop", "restart"}:
+            self.stop.set()
+        return "Ада перезапускается." if action == "restart" else await self.status()
+
+
+@asynccontextmanager
+async def auto_start(ada):
+    task = asyncio.create_task(run_automatic(ada))
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def run_automatic(ada):
+    try:
+        with instance_lock(DATA / "control_bot.lock"):
+            await run_bot(ada)
+    except InstanceRunning:
+        pass
+    except (Exception, SystemExit) as exc:
+        logging.getLogger("Ada.Control").warning(
+            "Бот управления не запущен (%s). Проверь настройки и доступ к Telegram Bot API.", type(exc).__name__)
+
+
+async def run_bot(ada):
+    config = refresh()
+    if not config['modules'].get(CONTROL_BOT):
+        return
+    settings = config['settings'] | dotenv_values(ENV_FILE, interpolate=False)
     token = (settings.get("CONTROL_BOT_TOKEN") or "").strip()
+    if isinstance(ada, RunningAda) and not token:
+        return
     try:
         allowed = parse_ids(settings.get("CONTROL_BOT_ALLOWED_IDS"))
     except ValueError:
@@ -296,42 +355,64 @@ async def main():
     if url and owner not in allowed:
         raise SystemExit("Для Mini App укажи ADMIN_USER_ID и добавь владельца в CONTROL_BOT_ALLOWED_IDS.")
     env = EnvEditor(ENV_FILE, RESOURCES / ".env.example", owner)
-    with tempfile.TemporaryDirectory(prefix="ada-control-", dir=DATA) as tmp:
-        ada = AdaProcess(Path(tmp) / "port")
+    async with Bot(token) as bot:
         subscriptions = {}
         history = deque(maxlen=300)
         dp = make_dispatcher(env.allowed, ada, subscriptions, url)
-        async with Bot(token) as bot:
-            await bot.delete_webhook(drop_pending_updates=True)
-            await bot.set_my_commands([BotCommand(command=cmd, description=label) for cmd, label in (
-                ("start", "Меню"), ("status", "Состояние Ады"), ("start_ada", "Запустить Аду"),
-                ("restart", "Перезапустить Аду"), ("stop", "Остановить Аду"),
-                ("edit", "Режим редактирования"), ("logs", "Подписка на логи"),
-            )] + ([BotCommand(command="panel", description="Открыть панель")] if url else []))
-            runner = None
-            relay = asyncio.create_task(relay_logs(bot, subscriptions, token, env.allowed, history))
+        await bot.delete_webhook(drop_pending_updates=True)
+        await bot.set_my_commands([BotCommand(command=cmd, description=label) for cmd, label in (
+            ("start", "Меню"), ("status", "Состояние Ады"), ("start_ada", "Запустить Аду"),
+            ("restart", "Перезапустить Аду"), ("stop", "Остановить Аду"),
+            ("edit", "Режим редактирования"), ("logs", "Подписка на логи"),
+        )] + ([BotCommand(command="panel", description="Открыть панель")] if url else []))
+        runner = None
+        relay = asyncio.create_task(relay_logs(bot, subscriptions, token, env.allowed, history))
+        try:
+            if url:
+                app = make_app(token=token, env=env, ada=ada, logs=history, assets=RESOURCES.parent / "control_ui", levels=LEVELS, proxy_peer=peer)
+                runner = web.AppRunner(app, access_log=None)
+                await runner.setup()
+                await web.TCPSite(runner, str(bind), int(settings.get("CONTROL_WEB_PORT") or 8765)).start()
+            polling = asyncio.create_task(dp.start_polling(
+                bot, allowed_updates=["message"], close_bot_session=False,
+                handle_signals=False, handle_as_tasks=False,
+            ))
             try:
-                if url:
-                    app = make_app(token=token, env=env, ada=ada, logs=history, assets=ROOT / "control_ui", levels=LEVELS, proxy_peer=peer)
-                    runner = web.AppRunner(app, access_log=None)
-                    await runner.setup()
-                    await web.TCPSite(runner, str(bind), int(settings.get("CONTROL_WEB_PORT") or 8765)).start()
-                await dp.start_polling(bot, allowed_updates=["message"], close_bot_session=False, handle_as_tasks=True)
-            finally:
-                if runner:
-                    await runner.cleanup()
-                relay.cancel()
-                await asyncio.gather(relay, return_exceptions=True)
-                if ada.alive():
-                    await ada.stop()
+                await asyncio.shield(polling)
+            except asyncio.CancelledError:
+                if not polling.done():
+                    try:
+                        await dp.stop_polling()
+                    except RuntimeError:
+                        polling.cancel()
+                await asyncio.gather(polling, return_exceptions=True)
+                raise
+        finally:
+            relay.cancel()
+            await asyncio.gather(relay, return_exceptions=True)
+            if runner:
+                await runner.cleanup()
 
 
-if __name__ == "__main__":
+async def main():
+    DATA.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ada-control-", dir=DATA) as tmp:
+        ada = AdaProcess(Path(tmp) / "port")
+        try:
+            await run_bot(ada)
+        finally:
+            if ada.alive():
+                await ada.stop()
+
+
+def cli():
     logging.basicConfig(level=logging.INFO)
     try:
         with instance_lock(DATA / "control_bot.lock"):
             asyncio.run(main())
     except InstanceRunning:
         raise SystemExit("Бот управления уже запущен.")
+    except KeyboardInterrupt:
+        pass
     except (TelegramAPIError, ValueError) as exc:
         raise SystemExit(f"Не удалось запустить бота ({type(exc).__name__}). Проверь токен и доступ к Telegram Bot API.") from None

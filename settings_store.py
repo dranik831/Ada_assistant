@@ -25,11 +25,24 @@ PERSONALITY_FILE = CONFIG_DIR / 'personality.json'
 PERSONA_LOCAL_FILE = CONFIG_DIR / 'persona_local.txt'
 CONFIG_FILE = CONFIG_DIR / 'config.json'
 RESOURCES = Path(__file__).resolve().parent / 'config'
+CONTROL_BOT = 'control_bot'
+MODULE_SETTINGS = {
+    'aiplayer': ('AIPLAYER_',),
+    'browser_control': ('BROWSER_', 'VISION_'),
+    CONTROL_BOT: ('CONTROL_BOT_', 'CONTROL_WEB_'),
+    'email': ('EMAIL_',),
+    'minecraft': ('MINECRAFT_',),
+    'pc_control': ('SYSTEM_COMMAND_ALLOWLIST',),
+    'schedule_college': ('UKRTB_',),
+    'secretary': ('SECRETARY_ENABLED', 'SCHEDULE_FILE'),
+    'vision': ('VISION_',),
+    'voice': ('VOICE_ENABLED', 'WHISPER_'),
+}
+DISABLED_ENV = '# ada-disabled: '
 
 
 def module_names(directory):
-    internal = {'control_bot'}
-    return sorted(p.name for p in directory.iterdir() if p.name not in internal
+    return sorted(p.name for p in directory.iterdir() if p.name != CONTROL_BOT
                   and p.is_dir() and p.name.isidentifier()
                   and not p.name.startswith('_') and (p / '__init__.py').is_file())
 
@@ -82,6 +95,65 @@ def as_text(value):
     return str(value)
 
 
+def module_setting_owners(key):
+    return [name for name, patterns in MODULE_SETTINGS.items() if any(
+        key.startswith(pattern) if pattern.endswith('_') else key == pattern
+        for pattern in patterns
+    )]
+
+
+def setting_enabled(key, modules):
+    owners = module_setting_owners(key)
+    return not owners or any(modules.get(name, False) for name in owners)
+
+
+def _env_bindings(text):
+    return parse_stream(io.StringIO(text))
+
+
+def env_editor_text(text):
+    return ''.join(line for binding in _env_bindings(text) for line in binding.original.string.splitlines(keepends=True)
+                   if binding.key is not None or not line.startswith(DISABLED_ENV))
+
+
+def _join_env(*parts):
+    result = ''
+    for part in filter(None, parts):
+        if result and not result.endswith('\n'):
+            result += '\n'
+        result += part
+    return result
+
+
+def _decode_disabled_env(text):
+    # Parse before decoding marked comments so a matching line inside a quoted value stays literal.
+    return ''.join(
+        line.removeprefix(DISABLED_ENV) if binding.key is None and not binding.error else line
+        for binding in _env_bindings(text) for line in binding.original.string.splitlines(keepends=True)
+    )
+
+
+def env_values_for_redaction(text):
+    return [(binding.key, binding.value) for binding in _env_bindings(_decode_disabled_env(text)) if binding.key]
+
+
+def _sync_env(text, template, modules):
+    bindings = list(_env_bindings(_decode_disabled_env(text)))
+    keys = {b.key for b in bindings}
+    lines = []
+    for binding in bindings:
+        original = binding.original.string
+        if binding.key and not setting_enabled(binding.key, modules):
+            value = original.lstrip('\r\n')
+            original = original[:len(original) - len(value)] + ''.join(
+                DISABLED_ENV + line for line in value.splitlines(keepends=True)
+            )
+        lines.append(original)
+    additions = [b.original.string.lstrip('\r\n') for b in _env_bindings(template)
+                 if b.key and module_setting_owners(b.key) and b.key not in keys and setting_enabled(b.key, modules)]
+    return _join_env(''.join(lines), ''.join(additions))
+
+
 def publish_module(package, target):
     with _locked():
         if target.exists():
@@ -93,13 +165,21 @@ def publish_module(package, target):
 
 
 def save_env(text, original):
-    bindings = list(parse_stream(io.StringIO(text)))
+    bindings = list(_env_bindings(text))
     if any(binding.error for binding in bindings):
         raise ValueError('Invalid .env syntax')
     with _locked():
         if ENV_FILE.read_text('utf-8') != original:
             raise ValueError('.env changed on disk. Reload before saving.')
-        _write(ENV_FILE, text)
+        modules = json.loads(CONFIG_FILE.read_text('utf-8-sig'))['modules']
+        if any(binding.key and not setting_enabled(binding.key, modules) for binding in bindings):
+            raise ValueError('Enable the module before editing its .env settings.')
+        hidden = ''.join(line for binding in _env_bindings(original) if binding.key is None
+                         for line in binding.original.string.splitlines(keepends=True) if line.startswith(DISABLED_ENV))
+        template = (RESOURCES / '.env.example').read_text('utf-8')
+        saved = _sync_env(_join_env(env_editor_text(text), hidden), template, modules)
+        _write(ENV_FILE, saved)
+        return saved
 
 
 def refresh(changes=None):
@@ -112,11 +192,16 @@ def refresh(changes=None):
         settings = defaults.copy()
         modules = {}
         names = module_names(MODULES_DIR)
+        if (MODULES_DIR / CONTROL_BOT / '__init__.py').is_file():
+            names.append(CONTROL_BOT)
         legacy = BASE_DIR / '.env'
-        if legacy.exists():
+        legacy_settings = set()
+        migrating = legacy.exists()
+        if migrating:
             values = dotenv_values(legacy, encoding='utf-8-sig')
             public = set(defaults) | {'LLM_PROVIDER'}
-            for key in defaults.keys() & values.keys():
+            legacy_settings = defaults.keys() & values.keys()
+            for key in legacy_settings:
                 settings[key] = _legacy_value(values[key] or '', defaults[key])
             if values.get('LLM_PROVIDER') and not values.get('LLM_PROVIDERS'):
                 first = values['LLM_PROVIDER'].strip().lower()
@@ -132,14 +217,13 @@ def refresh(changes=None):
             if any(b.error for b in bindings):
                 raise ValueError('Invalid entry in legacy .env; migration stopped')
             private = ''.join(b.original.string for b in bindings if b.key and b.key not in public)
-            if ENV_FILE.exists() and ENV_FILE.read_text('utf-8') != private:
-                raise ValueError('Both .env files exist and differ; reconcile locally before migration')
         if changes is None:
             changes = {}
         if not isinstance(changes, dict) or changes.keys() - {'settings', 'modules'}:
             raise ValueError('Expected settings or modules')
         if not all(isinstance(group, dict) for group in changes.values()):
             raise ValueError('Expected JSON objects')
+        settings.update(old.get('disabled_settings', {}))
         settings.update(old.get('settings', {}))
         settings.update(changes.get('settings', {}))
         for key, value in settings.items():
@@ -150,7 +234,7 @@ def refresh(changes=None):
                 raise ValueError(f'Expected strings in {key}')
         modules.update(old.get('modules', {}))
         for name in names:
-            modules.setdefault(name, False)
+            modules.setdefault(name, name == CONTROL_BOT)
         if changes.get('modules', {}).keys() - set(names):
             raise ValueError('Unknown module')
         modules.update(changes.get('modules', {}))
@@ -170,14 +254,28 @@ def refresh(changes=None):
             raise ValueError('MESSAGE_DEBOUNCE_SECONDS must be between 0.2 and 10')
         if set(settings['LLM_PROVIDERS']) - {'openai_compatible', 'gemini', 'anthropic'}:
             raise ValueError('Unknown LLM provider')
-        result = {'settings': settings, 'modules': modules}
-        if result != old:
-            _write(CONFIG_FILE, json.dumps(result, ensure_ascii=False, indent=2) + '\n')
-        if legacy.exists():
-            _write(ENV_FILE, private)
+        active = {key: value for key, value in settings.items() if setting_enabled(key, modules)}
+        result = {'settings': active, 'modules': modules}
+        archived = {key: value for key, value in old.get('disabled_settings', {}).items() if key not in active}
+        # A first run has no previously entered values to archive.
+        for key in (old.get('settings', {}).keys() | changes.get('settings', {}).keys() | legacy_settings) - active.keys():
+            archived[key] = settings[key]
+        stored = {**result, 'disabled_settings': archived} if archived else result
+        template = (RESOURCES / '.env.example').read_text('utf-8')
+        current_env = ENV_FILE.read_text('utf-8') if ENV_FILE.exists() else None
+        base_env = private if migrating else current_env
+        if base_env is None:
+            base_env = ''.join(b.original.string for b in _env_bindings(template)
+                               if not b.key or setting_enabled(b.key, modules))
+        updated_env = _sync_env(base_env, template, modules)
+        if migrating and current_env not in (None, private, updated_env):
+            raise ValueError('Both .env files exist and differ; reconcile locally before migration')
+        if current_env != updated_env:
+            _write(ENV_FILE, updated_env)
+        if stored != old:
+            _write(CONFIG_FILE, json.dumps(stored, ensure_ascii=False, indent=2) + '\n')
+        if migrating:
             legacy.unlink()
-        elif not ENV_FILE.exists():
-            _write(ENV_FILE, (RESOURCES / '.env.example').read_text('utf-8'))
         for source, dest in ((BASE_DIR / 'personality.json', PERSONALITY_FILE),
                              (DATA_DIR / 'persona_local.txt', PERSONA_LOCAL_FILE)):
             if source.exists() and not dest.exists():

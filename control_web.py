@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
-from settings_store import _locked, refresh
+from settings_store import CONFIG_FILE, ENV_FILE, _locked, refresh, setting_enabled
 
 
 def parse_ids(raw):
@@ -64,8 +64,15 @@ class EnvEditor:
     def snapshot(self):
         values = self.values()
         return [dict(key=key, secret=True, value=None,
-                     configured=bool(values.get(key)), editable=self.editable(key))
-                for key in sorted(self.known | values.keys())]
+                      configured=bool(values.get(key)), editable=self.editable(key))
+                for key in sorted(self.available(values))]
+
+    def available(self, values):
+        keys = self.known | values.keys()
+        if self.path != ENV_FILE:
+            return keys
+        modules = json.loads(CONFIG_FILE.read_text('utf-8-sig'))['modules']
+        return {key for key in keys if setting_enabled(key, modules)}
 
     def editable(self, key):
         return key not in _INTERNAL and (key in self.known or key.startswith(_SAFE_PREFIX))
@@ -78,7 +85,7 @@ class EnvEditor:
         if not isinstance(changes, dict) or not changes:
             raise ValueError("Нет изменений.")
         current = self.values()
-        available = self.known | current.keys()
+        available = self.available(current)
         for key, value in changes.items():
             if key not in available or not self.editable(key):
                 raise ValueError("Эту переменную можно изменить только локально.")

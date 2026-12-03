@@ -19,7 +19,8 @@ import desktop_tray
 from modules.control_bot import LogTail
 from desktop_supervisor import Supervisor
 from process_lock import InstanceRunning, instance_lock
-from settings_store import CONFIG_DIR, DATA_DIR, ENV_FILE, LOGS_DIR, MODULES_DIR, _write, refresh, save_env
+from settings_store import (CONFIG_DIR, DATA_DIR, ENV_FILE, LOGS_DIR, MODULES_DIR,
+                            _write, env_editor_text, refresh, save_env)
 
 PREFERENCES = CONFIG_DIR / 'launcher.json'
 PINK, LILAC, GREEN = '#f5a8c7', '#b9ace9', '#a9e39a'
@@ -419,13 +420,19 @@ class Launcher:
             self.config = refresh()
             self.config_fields()
             self.module_cards()
+            if self.env_original is not None and not self.env_dirty():
+                self.load_env_editor(ENV_FILE.read_text('utf-8'))
         self.perform(reload)
 
     def toggle(self, name, enabled):
         try:
-            result = refresh({'modules': {name: enabled}})
-            self.config['modules'] = result['modules']
-            self.saved()
+            if self.confirm_discard():
+                self.config = refresh({'modules': {name: enabled}})
+                self.config_fields()
+                self.module_cards()
+                if self.env_original is not None:
+                    self.load_env_editor(ENV_FILE.read_text('utf-8'))
+                self.saved()
         except Exception as exc:
             self.error(str(exc))
         for flags in (self.config_flags, self.card_flags):
@@ -455,22 +462,24 @@ class Launcher:
         if self.env_original is not None and self.env_dirty() and not self.discard():
             return
         def toggle():
-            opening = self.env_original is None
-            original = ENV_FILE.read_text('utf-8') if opening else None
-            self.env_text.configure(state='normal')
-            self.env_text.delete('1.0', 'end')
-            self.env_text.insert('1.0', original or '')
-            self.env_text.edit_reset()
-            self.env_text.configure(state='normal' if opening else 'disabled')
-            self.env_save.configure(state='normal' if opening else 'disabled')
-            self.reveal.configure(text=self.tr('Скрыть .env', 'Hide .env') if opening else self.tr('Показать .env', 'Show .env'))
-            self.env_original = original
+            self.load_env_editor(ENV_FILE.read_text('utf-8') if self.env_original is None else None)
         self.perform(toggle)
+
+    def load_env_editor(self, original):
+        opening = original is not None
+        self.env_original = original
+        self.env_visible = env_editor_text(original) if opening else ''
+        self.env_text.configure(state='normal')
+        self.env_text.delete('1.0', 'end')
+        self.env_text.insert('1.0', self.env_visible)
+        self.env_text.edit_reset()
+        self.env_text.configure(state='normal' if opening else 'disabled')
+        self.env_save.configure(state='normal' if opening else 'disabled')
+        self.reveal.configure(text=self.tr('Скрыть .env', 'Hide .env') if opening else self.tr('Показать .env', 'Show .env'))
 
     def save_env(self):
         value = self.env_text.get('1.0', 'end-1c')
-        save_env(value, self.env_original)
-        self.env_original = value
+        self.load_env_editor(save_env(value, self.env_original))
         self.saved()
 
     def logs_page(self, page):
@@ -609,7 +618,7 @@ class Launcher:
         return any(field.get() != original for field, original in self.fields.values())
 
     def env_dirty(self):
-        return self.env_original is not None and self.env_text.get('1.0', 'end-1c') != self.env_original
+        return self.env_original is not None and self.env_text.get('1.0', 'end-1c') != self.env_visible
 
     def discard(self):
         return messagebox.askyesno('Ada Desktop', self.tr('Сбросить несохранённые изменения?', 'Discard unsaved changes?'), parent=self.root)
@@ -680,7 +689,8 @@ class Launcher:
         self.config = refresh()
         self.config_fields()
         for key, value in drafts.items():
-            self.fields[key][0].set(value)
+            if key in self.fields:
+                self.fields[key][0].set(value)
         self.module_cards()
         self.status.set(self.tr('Модуль установлен и выключен.', 'Module installed and disabled.'))
 

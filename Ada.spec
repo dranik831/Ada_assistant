@@ -13,7 +13,8 @@ a = Analysis(
     ['launcher.py'],
     datas=[(str(root / 'config' / name), 'config')
            for name in ('defaults.json', '.env.example', 'personality.default.json')]
-          + collect_data_files('customtkinter') + collect_data_files('whisper'),
+           + [(str(root / 'control_ui'), 'control_ui')]
+           + collect_data_files('customtkinter') + collect_data_files('whisper'),
     hiddenimports=['main', *plugins],
 )
 # Analyze the stock plugins for dependencies, then load their code from modules/.

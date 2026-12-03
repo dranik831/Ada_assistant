@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import logging
 
 logger = logging.getLogger("Ada.Control")
+RESTART_EXIT_CODE = 75
 
 
 async def request(port, token, command, actor=0, timeout=15):
