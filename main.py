@@ -90,6 +90,7 @@ GROUP_FOLLOWUP_MESSAGES = 2
 _group_followups: dict[int, int] = {}
 _group_batch_locks = defaultdict(asyncio.Lock)
 _chat_processing_locks = defaultdict(asyncio.Lock)
+_incoming_tasks: dict[int, dict[asyncio.Task, int]] = defaultdict(dict)
 
 # Исходящая очередь: все отправки вне обработчиков событий идут через один
 # воркер, чтобы разом обрабатывать FloodWait и не плодить параллельные запросы.
@@ -264,7 +265,7 @@ async def collect_message(event, sender_id: int, item: dict) -> list | None:
     key = (event.chat_id, sender_id)
     async with _message_locks[key]:
         current = _pending_messages.get(key)
-        if current:
+        if current and not current['future'].done():
             current["items"].append(item)
             current["task"].cancel()
             # Первое событие остаётся владельцем генерации. Последующие события
@@ -280,10 +281,12 @@ async def collect_message(event, sender_id: int, item: dict) -> list | None:
         async def flush():
             try:
                 await asyncio.sleep(config.MESSAGE_DEBOUNCE_SECONDS)
-                pending = _pending_messages.pop(key, current)
-                owner_future = pending["future"]
+                if _pending_messages.get(key) is not current:
+                    return
+                _pending_messages.pop(key)
+                owner_future = current["future"]
                 if not owner_future.done():
-                    owner_future.set_result(pending["items"])
+                    owner_future.set_result(current["items"])
             except asyncio.CancelledError:
                 return
 
@@ -291,7 +294,12 @@ async def collect_message(event, sender_id: int, item: dict) -> list | None:
         current["task"] = asyncio.create_task(flush())
     if not is_owner:
         return None
-    return await current_future
+    try:
+        return await current_future
+    finally:
+        if _pending_messages.get(key) is current:
+            _pending_messages.pop(key)
+            current['task'].cancel()
 
 def may_join_group(chat_id: int) -> bool:
     if not config.GROUP_AUTONOMY_ENABLED:
@@ -306,7 +314,7 @@ async def collect_group_batch(chat_id: int, item: dict) -> list | None:
     """Briefly batches nearby group messages before responding."""
     async with _group_batch_locks[chat_id]:
         batch = _group_batches.get(chat_id)
-        if batch:
+        if batch and not batch['future'].done():
             batch["items"].append(item)
             if len(batch["items"]) >= 6:
                 if not batch["future"].done():
@@ -325,8 +333,13 @@ async def collect_group_batch(chat_id: int, item: dict) -> list | None:
             if _group_batches.get(chat_id) is batch:
                 _group_batches.pop(chat_id, None)
 
-        asyncio.create_task(finish_later())
-    return await future
+        timer = asyncio.create_task(finish_later())
+    try:
+        return await future
+    finally:
+        timer.cancel()
+        if _group_batches.get(chat_id) is batch:
+            _group_batches.pop(chat_id)
 
 async def check_admin(sender: User) -> bool:
     configured_admin_id = config.ADMIN_USER_ID
@@ -349,6 +362,36 @@ async def check_admin(sender: User) -> bool:
 
 @client.on(events.NewMessage(incoming=True))
 async def on_incoming_message(event):
+    chat_id = event.chat_id
+    command = re.fullmatch(r'/stop(?:@(\w+))?', event.raw_text.strip(), re.IGNORECASE)
+    if command and (event.is_private or event.is_group):
+        username = command.group(1)
+        if event.fwd_from or (username and username.casefold() != _self_username.casefold()):
+            return
+        sender = await event.get_sender()
+        if not isinstance(sender, User) or sender.bot or sender.is_self:
+            return
+        stopped = False
+        for task, message_id in tuple(_incoming_tasks.get(chat_id, {}).items()):
+            if message_id < event.id and not task.done() and not task.cancelling():
+                stopped |= task.cancel()
+        if stopped:
+            _group_followups.pop(chat_id, None)
+            await event.reply('Остановила ответ.')
+        return
+
+    task = asyncio.current_task()
+    tasks = _incoming_tasks[chat_id]
+    tasks[task] = event.id
+    try:
+        await process_incoming_message(event)
+    finally:
+        tasks.pop(task, None)
+        if not tasks:
+            _incoming_tasks.pop(chat_id, None)
+
+
+async def process_incoming_message(event):
     sender = await event.get_sender()
     
     if not isinstance(sender, User) or sender.bot or sender.is_self:
