@@ -20,6 +20,7 @@ logger = logging.getLogger("Ada.Whisper")
 
 _model = None
 _model_lock = threading.Lock()
+_inference_lock = threading.Lock()
 
 
 def _load_model():
@@ -48,14 +49,17 @@ def _safe_load():
         logger.error("Whisper не загрузилась: %s", e)
 
 
-def _transcribe_local(audio: bytes, suffix: str) -> str:
+def _transcribe_local(audio: bytes, suffix: str) -> tuple[str, float]:
     model = _load_model()
     # whisper читает файл через ffmpeg, поэтому подходит любой формат (wav, ogg из Telegram и т.д.)
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(audio)
     try:
-        result = model.transcribe(tmp.name, language="ru", fp16=model.device.type == "cuda")
-        return result["text"].strip()
+        with _inference_lock:
+            result = model.transcribe(tmp.name, language="ru", fp16=model.device.type == "cuda")
+        segments = result['segments']
+        scores = [segment['avg_logprob'] - segment['no_speech_prob'] for segment in segments]
+        return result['text'].strip(), sum(scores) / len(scores) if scores else float('-inf')
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -77,6 +81,11 @@ async def _transcribe_api(audio: bytes, suffix: str) -> str:
 
 async def transcribe(audio: bytes, suffix: str = ".wav") -> str:
     """Текст из аудио. Локальная модель работает в отдельном потоке и не блокирует бота."""
-    if config.WHISPER_MODE == "api":
-        return await _transcribe_api(audio, suffix)
+    text, _ = await recognize(audio, suffix)
+    return text
+
+
+async def recognize(audio: bytes, suffix: str = '.wav') -> tuple[str, float]:
+    if config.WHISPER_MODE == 'api':
+        return await _transcribe_api(audio, suffix), float('-inf')
     return await asyncio.to_thread(_transcribe_local, audio, suffix)

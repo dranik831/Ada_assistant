@@ -298,7 +298,8 @@ class UniversalAgent:
         specs.extend(module_system.registry().tool_specs_for("telegram_tools"))
         return specs
 
-    async def run_turn(self, system_prompt: str, user_prompt: str, max_steps: int | None = None) -> dict:
+    async def run_turn(self, system_prompt: str, user_prompt: str, max_steps: int | None = None,
+                       *, room_voice: bool = False) -> dict:
         async with self._provider_lock:
             preferred = self._preferred_provider if self._preferred_remaining else None
             if preferred is not None:
@@ -307,15 +308,26 @@ class UniversalAgent:
                 self._preferred_provider = 0
         token = self._turn_provider.set(preferred)
         try:
+            if room_voice:
+                return await self._run_turn(system_prompt, user_prompt, max_steps, room_voice=True)
             return await self._run_turn(system_prompt, user_prompt, max_steps)
         finally:
             self._turn_provider.reset(token)
 
-    async def _run_turn(self, system_prompt: str, user_prompt: str, max_steps: int | None = None) -> dict:
+    async def _run_turn(self, system_prompt: str, user_prompt: str, max_steps: int | None = None,
+                        *, room_voice: bool = False) -> dict:
         if max_steps is None:
             max_steps = config.LLM_MAX_STEPS
-        browser_specs = module_system.registry().tool_specs_for("browser_control") if self.tools.browser_allowed() else []
-        game_specs = module_system.registry().tool_specs_for("aiplayer") if self.tools.aiplayer_allowed() else []
+        browser_specs = module_system.registry().tool_specs_for("browser_control") if not room_voice and self.tools.browser_allowed() else []
+        game_specs = module_system.registry().tool_specs_for("aiplayer") if not room_voice and self.tools.aiplayer_allowed() else []
+        voice_specs = module_system.registry().tool_specs_for('voice') if room_voice or self.tools.is_live_owner_request() else []
+        if room_voice:
+            voice_specs = [spec for spec in voice_specs if spec['function']['name'] == 'voice_speak']
+        elif voice_specs:
+            system_prompt += (
+                '\nЕсли владелец просит озвучить текст или ответить вслух, вызови voice_speak. '
+                'Обычный финальный текст показывается на экране или в Telegram и не озвучивается.'
+            )
         game_shortcuts = [spec for spec in game_specs if spec["function"]["name"] in {"aiplayer_inventory", "aiplayer_plan"}]
         if game_specs:
             system_prompt += (
@@ -364,7 +376,9 @@ class UniversalAgent:
             try:
                 msg = await self._completion(
                     messages=messages,
-                    tools=browser_specs if browser_turn else self._base_tools_spec() + game_shortcuts + unlocked_specs,
+                    tools=voice_specs if room_voice else (
+                        browser_specs if browser_turn else self._base_tools_spec() + game_shortcuts + voice_specs + unlocked_specs
+                    ),
                     temperature=0.6,
                 )
             except Exception as e:
@@ -392,7 +406,9 @@ class UniversalAgent:
 
                 actions_taken.append(fname if browser_turn else f"{fname}({fargs})")
 
-                if (browser_turn and fname not in browser_names) or (not browser_turn and fname.startswith("browser_")):
+                if room_voice and fname != 'voice_speak':
+                    res = 'Инструмент недоступен для комнатного запроса.'
+                elif (browser_turn and fname not in browser_names) or (not browser_turn and fname.startswith("browser_")):
                     res = "Инструмент недоступен в этом режиме."
                 elif browser_action_taken and fname not in browser_observations:
                     res = "Действие не выполнялось. Сначала оцени результат предыдущего действия."
@@ -406,7 +422,7 @@ class UniversalAgent:
                         res = "AIplayer доступен по прямому запросу владельца в личке или оверлее."
                     else:
                         res, new_specs = module_system.list_module_tools(module_name)
-                        known = {spec["function"]["name"] for spec in game_shortcuts + unlocked_specs}
+                        known = {spec["function"]["name"] for spec in game_shortcuts + voice_specs + unlocked_specs}
                         unlocked_specs.extend(spec for spec in new_specs if spec["function"]["name"] not in known)
                 elif fname in self.tool_functions:
                     if browser_turn and fname not in browser_observations:

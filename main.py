@@ -152,6 +152,21 @@ async def notify_llm_error(error_text: str, chat_id: int | None, user_id: int):
 
 brain.on_llm_error = notify_llm_error
 
+
+async def handle_room_voice(text: str) -> None:
+    await agent.run_turn(
+        'Ты Ада, голосовой ассистент. Тебе передают одну расшифрованную реплику из комнаты. '
+        'Ответь кратко по-русски через voice_speak. Если действие недоступно, скажи об этом. '
+        'Не выдавай текстовый ответ после вызова инструмента.',
+        text,
+        max_steps=3,
+        room_voice=True,
+    )
+
+
+modules.set_service('voice_room_turn', handle_room_voice)
+
+
 async def handle_local_request(text: str) -> str:
     """Запрос из локального меню (Ctrl+Alt+A): идёт как сообщение Создателя, ответ показывается только на экране."""
     admin_id = config.ADMIN_USER_ID or int(await db.get_kv("admin_id", "0") or 0)

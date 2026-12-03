@@ -106,6 +106,9 @@ class ModuleContext:
     def service(self, key: str, default=None):
         return self._services.get(key, default)
 
+    def register_service(self, key: str, value: Any) -> None:
+        self._registry.set_service(key, value)
+
     def register_tool(
         self,
         name: str,

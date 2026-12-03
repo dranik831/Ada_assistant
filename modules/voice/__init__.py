@@ -4,6 +4,7 @@ from module_system import HOOK_AUDIO_RECORDER, HOOK_STARTUP, HOOK_TRANSCRIBE, Mo
 
 from .audio import AudioDevice, WindowsAudio
 from .recorder import Recorder
+from .rooms import VoiceRooms
 from .silero_tts import SileroError, SileroTTS
 from .transcribe import preload, transcribe
 
@@ -19,16 +20,29 @@ def setup(ctx: ModuleContext) -> None:
     device: AudioDevice = WindowsAudio()
     tts = SileroTTS()
 
+    async def room_turn(text: str) -> None:
+        await ctx.service('voice_room_turn')(text)
+
+    rooms = VoiceRooms(room_turn)
+    ctx.register_service('voice_rooms', rooms)
+
     def allowed() -> bool:
         return ctx.tools is not None and ctx.tools.is_live_owner_request()
 
     async def speak(text: str) -> str:
-        if not allowed():
+        route = rooms.route.get()
+        if route is None and not allowed():
             return 'Озвучивание доступно только владельцу в личном чате или локальном меню.'
+        if route is not None and route.used:
+            return 'Ответ для этой записи уже передан на динамики комнаты.'
         try:
             wav = await tts.synthesize(
                 text.strip(), cfg.setting('VOICE_TTS_SPEAKER', 'baya').strip().lower(),
             )
+            if route is not None:
+                await route.play(wav)
+                route.used = True
+                return 'Ответ передан на динамики комнаты.'
             await device.play(wav)
             return 'Текст озвучен.'
         except (OSError, ValueError, RuntimeError, ImportError) as exc:
@@ -36,7 +50,7 @@ def setup(ctx: ModuleContext) -> None:
             return f'Не удалось озвучить текст: {detail}'
 
     async def listen(seconds: int | None = None) -> str:
-        if not allowed():
+        if rooms.route.get() is not None or not allowed():
             return 'Запись доступна только владельцу в личном чате или локальном меню.'
         try:
             if seconds is None:
@@ -57,7 +71,8 @@ def setup(ctx: ModuleContext) -> None:
     ctx.register_hook(HOOK_AUDIO_RECORDER, Recorder)
     ctx.register_tool('voice_speak', speak,
                       'Озвучить русский текст через аудиоустройство владельца. '
-                      'Только по явной просьбе владельца.',
+                      'Для комнатного голосового запроса это канал ответа в ту же комнату. '
+                      'В личке и локальном меню вызывай по явной просьбе владельца.',
                       {'text': {'type': 'string'}}, required=['text'])
     ctx.register_tool('voice_listen', listen,
                       'Записать речь с аудиоустройства владельца и вернуть текст. '
