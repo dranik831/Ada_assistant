@@ -47,6 +47,9 @@ class AgentTools:
         return self._direct_owner_context.get()
 
     def aiplayer_allowed(self) -> bool:
+        return self.is_live_owner_request()
+
+    def is_live_owner_request(self) -> bool:
         return self.is_direct_owner_request() or self._local_owner_context.get()
 
     def _is_admin(self) -> bool:

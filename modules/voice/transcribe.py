@@ -1,19 +1,24 @@
-"""Распознавание речи: Whisper medium локально или внешний сервер по API.
+"""Распознавание речи: локальный Whisper, совместимый HTTP API или Rime.
 
 .env:
   WHISPER_MODE=local   # local — модель на этом ПК; api — OpenAI-совместимый /v1/audio/transcriptions
   WHISPER_API_URL=     # для api, например http://my-server:9000/v1/audio/transcriptions
   WHISPER_API_KEY=     # если сервер требует Bearer-токен
+  RIME_API_KEY=        # для WHISPER_MODE=rime
 """
 import asyncio
+import io
 import logging
 import tempfile
 import threading
+import wave
 from pathlib import Path
 
 import aiohttp
 
 import config
+
+from .rime import MAX_AUDIO_BYTES, Rime, RimeError
 
 logger = logging.getLogger("Ada.Whisper")
 
@@ -76,6 +81,17 @@ async def _transcribe_api(audio: bytes, suffix: str) -> str:
 
 async def transcribe(audio: bytes, suffix: str = ".wav") -> str:
     """Текст из аудио. Локальная модель работает в отдельном потоке и не блокирует бота."""
+    if config.WHISPER_MODE == 'rime':
+        try:
+            with wave.open(io.BytesIO(audio), 'rb') as wav:
+                if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 16000):
+                    raise RimeError('Для Rime нужна запись WAV PCM16 mono 16 кГц.')
+                pcm = wav.readframes(MAX_AUDIO_BYTES // 2 + 1)
+        except (wave.Error, EOFError) as exc:
+            raise RimeError('Не удалось прочитать запись WAV.') from exc
+        return await Rime(config.setting('RIME_API_KEY', '')).transcribe(
+            pcm, config.setting('VOICE_STT_LANGUAGE', 'en').strip(),
+        )
     if config.WHISPER_MODE == "api":
         return await _transcribe_api(audio, suffix)
     return await asyncio.to_thread(_transcribe_local, audio, suffix)

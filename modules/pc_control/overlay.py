@@ -224,7 +224,13 @@ def _ui_loop(events: queue.Queue, on_submit, transcribe):
                 return "break"
             set_status("🎙 Говори… (Ctrl+Alt+Space — готово)")
             return "break"
-        audio = recorder.stop()
+        try:
+            audio = recorder.stop()
+        except OSError as e:
+            logger.error("Не удалось завершить запись: %s", e)
+            set_status(f"Ошибка записи: {e}")
+            root.after(2000, show_input)
+            return "break"
         set_status("Распознаю…")
 
         def work():

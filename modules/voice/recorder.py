@@ -1,10 +1,12 @@
 """Запись с микрофона через WinMM MCI (Windows, без внешних зависимостей)."""
 import ctypes
+import sys
 import tempfile
+import threading
 from pathlib import Path
 
 _ALIAS = "ada_mic"
-_WAV = Path(tempfile.gettempdir()) / "ada_voice.wav"
+DEVICE_LOCK = threading.Lock()
 
 
 def _mci(command: str) -> str:
@@ -24,27 +26,41 @@ class Recorder:
         self.active = False
 
     def start(self):
-        _mci(f"open new type waveaudio alias {_ALIAS}")
+        if sys.platform != 'win32':
+            raise OSError('Запись с ПК доступна только на Windows.')
+        if not DEVICE_LOCK.acquire(blocking=False):
+            raise OSError('Уже идёт запись или воспроизведение.')
+        try:
+            _mci(f"open new type waveaudio alias {_ALIAS}")
+        except OSError:
+            DEVICE_LOCK.release()
+            raise
+        self.active = True
         try:
             _mci(f"set {_ALIAS} bitspersample 16 channels 1 samplespersec 16000 "
                  f"bytespersec 32000 alignment 2")
             _mci(f"record {_ALIAS}")
         except OSError:
-            _mci(f"close {_ALIAS}")
+            self.cancel()
             raise
-        self.active = True
 
     def stop(self) -> bytes:
+        if not self.active:
+            raise OSError('Запись не запущена.')
         try:
-            _mci(f"stop {_ALIAS}")
-            _mci(f'save {_ALIAS} "{_WAV}"')
+            with tempfile.TemporaryDirectory(prefix='ada-voice-') as directory:
+                wav = Path(directory) / 'voice.wav'
+                _mci(f"stop {_ALIAS}")
+                _mci(f'save {_ALIAS} "{wav}"')
+                return wav.read_bytes()
         finally:
-            _mci(f"close {_ALIAS}")
-            self.active = False
-        return _WAV.read_bytes()
+            self.cancel()
 
     def cancel(self):
+        if not self.active:
+            return
         try:
             _mci(f"close {_ALIAS}")
         finally:
             self.active = False
+            DEVICE_LOCK.release()

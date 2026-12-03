@@ -36,7 +36,7 @@ MODULE_SETTINGS = {
     'schedule_college': ('UKRTB_',),
     'secretary': ('SECRETARY_ENABLED', 'SCHEDULE_FILE'),
     'vision': ('VISION_',),
-    'voice': ('VOICE_ENABLED', 'WHISPER_'),
+    'voice': ('VOICE_', 'WHISPER_', 'RIME_'),
 }
 DISABLED_ENV = '# ada-disabled: '
 
