@@ -63,7 +63,7 @@ class _Provider:
 
     async def _complete_openai(self, messages, tools, temperature, max_tokens, timeout_override) -> NormalizedMessage:
         client = self.client.with_options(timeout=timeout_override) if timeout_override else self.client
-        kwargs = {"model": self.model, "messages": messages, "temperature": temperature}
+        kwargs = {"model": self.model, "messages": _to_openai_messages(messages), "temperature": temperature}
         if tools:
             kwargs["tools"] = tools
         if max_tokens:
@@ -116,6 +116,24 @@ class _Provider:
         return NormalizedMessage(content="\n".join(text_parts).strip(), tool_calls=tool_calls)
 
 
+def _to_openai_messages(messages: list[dict]) -> list[dict]:
+    result = []
+    for message in messages:
+        if message['role'] != 'assistant' or 'tool_calls' not in message:
+            result.append(message)
+            continue
+        outgoing = {key: value for key, value in message.items() if key != 'tool_calls'}
+        if message['tool_calls']:
+            outgoing['tool_calls'] = [
+                {'id': call['id'], 'type': 'function', 'function': {
+                    'name': call['name'], 'arguments': json.dumps(call['arguments'], ensure_ascii=False),
+                }}
+                for call in message['tool_calls']
+            ]
+        result.append(outgoing)
+    return result
+
+
 def _openai_tool_to_anthropic(spec: dict) -> dict:
     fn = spec["function"]
     return {"name": fn["name"], "description": fn.get("description", ""), "input_schema": fn.get("parameters", {})}
@@ -135,9 +153,11 @@ def _to_anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
         elif role == "tool":
             tool_call_id = msg.get("tool_call_id") if isinstance(msg, dict) else msg.tool_call_id
             content = msg.get("content") if isinstance(msg, dict) else msg.content
-            out.append({"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": tool_call_id, "content": str(content)}
-            ]})
+            block = {"type": "tool_result", "tool_use_id": tool_call_id, "content": str(content)}
+            if out and out[-1]['role'] == 'user' and isinstance(out[-1]['content'], list):
+                out[-1]['content'].append(block)
+            else:
+                out.append({"role": "user", "content": [block]})
         else:  # assistant (dict или объект NormalizedMessage/OpenAI message)
             content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", "") or ""
             tool_calls = msg.get("tool_calls") if isinstance(msg, dict) else getattr(msg, "tool_calls", None)

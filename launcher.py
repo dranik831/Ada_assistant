@@ -2,6 +2,7 @@
 import asyncio
 import json
 import queue
+import re
 import runpy
 import sys
 import tempfile
@@ -352,8 +353,81 @@ class Launcher:
         self.config_fields()
 
     def entry(self, parent, variable):
-        return ctk.CTkEntry(parent, textvariable=variable, fg_color=self.surface, text_color=self.fg,
-                            border_color=self.line, border_width=1, corner_radius=10, height=34)
+        entry = ctk.CTkEntry(parent, textvariable=variable, fg_color=self.surface, text_color=self.fg,
+                             border_color=self.line, border_width=1, corner_radius=10, height=34)
+        self.bind_text_editing(entry._entry)
+        return entry
+
+    def bind_text_editing(self, widget):
+        multiline = isinstance(widget, tk.Text)
+
+        def editable():
+            return str(widget.cget('state')) == 'normal'
+
+        def has_selection():
+            return bool(widget.tag_ranges('sel')) if multiline else widget.selection_present()
+
+        def select_all():
+            if multiline:
+                widget.tag_add('sel', '1.0', 'end-1c')
+            else:
+                widget.selection_range(0, 'end')
+
+        def delete_word():
+            if editable():
+                if has_selection():
+                    widget.delete('sel.first', 'sel.last')
+                else:
+                    before = widget.get('1.0', 'insert') if multiline else widget.get()[:widget.index('insert')]
+                    word = re.search(r'(?:\w+|[^\w\s]+)\s*$|\s+$', before)
+                    if word:
+                        start = f'insert - {len(word[0])} chars' if multiline else word.start()
+                        widget.delete(start, 'insert')
+            return 'break'
+
+        actions = {
+            'x': (self.tr('Вырезать', 'Cut'), '<<Cut>>'),
+            'c': (self.tr('Копировать', 'Copy'), '<<Copy>>'),
+            'v': (self.tr('Вставить', 'Paste'), '<<Paste>>'),
+            'a': (self.tr('Выделить всё', 'Select all'), None),
+        }
+        if multiline:
+            actions.update({'z': (self.tr('Отменить', 'Undo'), '<<Undo>>'),
+                            'y': (self.tr('Повторить', 'Redo'), '<<Redo>>')})
+        menu = tk.Menu(widget, tearoff=False)
+
+        def edit(key):
+            if key == 'a':
+                select_all()
+            elif key == 'c' or editable():
+                widget.event_generate(actions[key][1])
+            return 'break'
+
+        for key, (label, _) in actions.items():
+            menu.add_command(label=label, accelerator=f'Ctrl+{key.upper()}', command=lambda key=key: edit(key))
+
+        def popup(event):
+            widget.focus_set()
+            selected = has_selection()
+            for index, key in enumerate(actions):
+                enabled = key == 'a' or (key == 'c' and selected) or (
+                    editable() and key != 'c' and (key != 'x' or selected)
+                )
+                menu.entryconfigure(index, state='normal' if enabled else 'disabled')
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+            return 'break'
+
+        def shortcut(event):
+            key = chr(event.keycode).lower() if sys.platform == 'win32' and 65 <= event.keycode <= 90 else event.keysym.lower()
+            if key in actions:
+                return edit(key)
+
+        widget.bind('<Control-KeyPress>', shortcut)
+        widget.bind('<Control-BackSpace>', lambda event: delete_word())
+        widget.bind('<Button-3>', popup)
 
     def config_fields(self):
         for child in self.config_body.winfo_children():
@@ -444,6 +518,7 @@ class Launcher:
                               corner_radius=16, border_width=1, border_color=self.line,
                               scrollbar_button_color=self.muted, scrollbar_button_hover_color=LILAC,
                               font=('Consolas', 15), wrap='none', undo=True, **options)
+        self.bind_text_editing(text._textbox)
         text.pack(fill='both', expand=True)
         return text
 
