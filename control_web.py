@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import time
+from pathlib import Path
 from urllib.parse import parse_qsl
 
 from aiohttp import web
@@ -115,13 +116,19 @@ class EnvEditor:
         return f"{key}='{escaped}'\n"
 
 
-def make_app(*, token, env, ada, logs, assets, levels, proxy_peer=None):
+def make_app(*, token, env, ada, logs, assets, levels, proxy_peer=None, mobile_token=""):
     @web.middleware
     async def access(request, handler):
         peer = request.transport.get_extra_info("peername") if request.transport else None
         if proxy_peer and (not peer or peer[0] != proxy_peer):
             raise web.HTTPForbidden()
-        if request.path.startswith("/api/"):
+        if request.path.startswith("/api/mobile/"):
+            supplied = request.headers.get("Authorization", "")
+            if not mobile_token or not hmac.compare_digest(supplied, "Bearer " + mobile_token):
+                return web.json_response({"error": "Нет доступа."}, status=401,
+                                         headers={"Cache-Control": "no-store"})
+            request["actor"] = env.owner
+        elif request.path.startswith("/api/"):
             try:
                 actor = telegram_actor(request.headers.get("X-Telegram-Init-Data", ""), token)
             except (ValueError, KeyError, TypeError, OverflowError):
@@ -174,6 +181,32 @@ def make_app(*, token, env, ada, logs, assets, levels, proxy_peer=None):
         selected = set(request.query.get("levels", "").split(",")) & levels
         return web.json_response({"rows": [row for row in logs if row[0] in selected]})
 
+    async def mobile_chat(request):
+        data = await request.json()
+        text = data.get("text") if isinstance(data, dict) else None
+        if not isinstance(text, str) or not text.strip() or len(text) > 12000:
+            raise ValueError("Сообщение пустое или слишком длинное.")
+        reply = await ada.call(text.strip(), request["actor"], timeout=120)
+        return web.json_response({"text": reply})
+
+    async def mobile_voice(request):
+        reader = await request.multipart()
+        field = await reader.next()
+        if field is None or field.name != "audio":
+            raise ValueError("Не найден аудиофайл.")
+        audio = await field.read(decode=False)
+        if not audio or len(audio) > 20 * 1024 * 1024:
+            raise ValueError("Запись пустая или превышает 20 МБ.")
+        from modules.voice.transcribe import transcribe
+        suffix = Path(field.filename or "voice.wav").suffix.lower()
+        if suffix not in {".wav", ".m4a", ".mp3", ".ogg", ".webm", ".mp4"}:
+            suffix = ".wav"
+        text = await transcribe(audio, suffix)
+        if not text:
+            raise ValueError("Речь не распознана.")
+        reply = await ada.call(text, request["actor"], timeout=120)
+        return web.json_response({"transcript": text, "text": reply})
+
     async def public_config(request):
         if request['actor'] != env.owner:
             raise web.HTTPForbidden()
@@ -185,6 +218,8 @@ def make_app(*, token, env, ada, logs, assets, levels, proxy_peer=None):
         async def asset(request, name=file):
             return web.FileResponse(assets / name)
         app.router.add_get(url, asset)
+    app.router.add_post("/api/mobile/chat", mobile_chat)
+    app.router.add_post("/api/mobile/voice", mobile_voice)
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/action", action)
     app.router.add_post("/api/edit", edit)

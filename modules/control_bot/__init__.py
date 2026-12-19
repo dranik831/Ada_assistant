@@ -312,7 +312,7 @@ async def main():
             relay = asyncio.create_task(relay_logs(bot, subscriptions, token, env.allowed, history))
             try:
                 if url:
-                    app = make_app(token=token, env=env, ada=ada, logs=history, assets=ROOT / "control_ui", levels=LEVELS, proxy_peer=peer)
+                    app = make_app(token=token, env=env, ada=ada, logs=history, assets=ROOT / "control_ui", levels=LEVELS, proxy_peer=peer, mobile_token=(settings.get("MOBILE_ACCESS_TOKEN") or "").strip())
                     runner = web.AppRunner(app, access_log=None)
                     await runner.setup()
                     await web.TCPSite(runner, str(bind), int(settings.get("CONTROL_WEB_PORT") or 8765)).start()
