@@ -8,6 +8,13 @@ _MATH = re.compile(
     r"(?<!\\)(\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|(?<!\$)\$(?!\$)(?:\\.|[^$])*?(?<!\\)\$(?!\$))",
     re.DOTALL,
 )
+_LEGACY_MATH = re.compile(r"(?<!\\)(?P<opening>\\{1,3})(?P<body>.*?)(?P<closing>\\{1,2})(?=[\s,.;:!?])", re.DOTALL)
+_LEADING_COMMAND = re.compile(
+    r"(?:frac|dfrac|tfrac|sqrt|cdot|times|div|pm|mp|leq|geq|neq|approx|Rightarrow|"
+    r"rightarrow|leftarrow|left|right|text|mathrm|mathbf|mathbb|mathcal|operatorname|"
+    r"sum|prod|int|lim|sin|cos|tan|log|ln|pi|theta|alpha|beta|gamma|delta|lambda|"
+    r"mu|nu|rho|sigma|omega|phi|psi|infty|partial|nabla|overline|underline|vec|hat|bar)\b"
+)
 logger = logging.getLogger("Ada.LaTeX")
 
 
@@ -66,4 +73,30 @@ def render_math_reply(text: str, start_index: int = 0) -> tuple[str, list[tuple[
         next_index += 1
         return label
 
-    return _MATH.sub(replace, text), images, next_index
+    text = _MATH.sub(replace, text)
+
+    def replace_legacy(match: re.Match) -> str:
+        opening_count = len(match.group("opening"))
+        body = match.group("body").strip()
+        if opening_count > 1 and _LEADING_COMMAND.match(body):
+            expression = "\\" + body
+        elif opening_count == 1 and _LEADING_COMMAND.match(body):
+            # A single slash before a command is likely the LaTeX command itself,
+            # while a slash before a digit/variable is this model's math opener.
+            expression = "\\" + body
+        else:
+            expression = body
+        if not re.search(r"[=<>^_{}]|\\(?:frac|sqrt|sum|int)", expression):
+            return match.group(0)
+        label = _label(next_index)
+        try:
+            image = _render(expression, label)
+        except Exception as exc:
+            logger.debug("Не удалось отрендерить LaTeX %s: %s", label, type(exc).__name__)
+            return match.group(0)
+        images.append((label, image))
+        next_index += 1
+        return label
+
+    text = _LEGACY_MATH.sub(replace_legacy, text)
+    return text, images, next_index

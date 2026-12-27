@@ -267,6 +267,10 @@ def _repair_latex_json_backslashes(value: str) -> str:
                 index += 1 + len(command.group(1))
                 continue
             following = value[index + 1]
+            if following in "bfnrt" and index + 2 < len(value) and value[index + 2] in "=<>^_":
+                out.append("\\\\")
+                index += 1
+                continue
             if following in '"\\/bfnrt' or (
                 following == "u" and re.match(r"\\u[0-9a-fA-F]{4}", value[index:])
             ):
