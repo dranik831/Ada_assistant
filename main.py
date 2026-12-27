@@ -6,6 +6,7 @@ import logging
 import re
 import json
 import random
+from io import BytesIO
 from time import perf_counter
 from collections import defaultdict
 from datetime import datetime
@@ -22,6 +23,7 @@ from personality import PersonalityManager
 from tools import AgentTools
 from llm import UniversalAgent
 from brain import Brain, format_message_line
+from latex_render import render_math_reply
 import module_system
 from autonomy import AutonomyEngine
 from control_channel import RESTART_EXIT_CODE, serve
@@ -626,15 +628,28 @@ async def process_incoming_message(event):
         _group_followups[event.chat_id] = GROUP_FOLLOWUP_MESSAGES
     # Ада отвечает реплаем на сообщение event — его и сохраняем как цитату.
     answered_desc = f"{sender_name}: «{_short(item['text'], 200)}»"
+    formula_index = 0
     for reply_text in reply_messages[:6]:
         if not reply_text:
             continue
+        reply_text, formula_images, formula_index = render_math_reply(reply_text, formula_index)
         sent = await send_with_flood_wait(lambda rt=reply_text: event.reply(rt))
         await db.save_message(
             0, "ada", reply_text, chat_id=event.chat_id, sender_name="Ада",
             tg_message_id=getattr(sent, "id", None), reply_to_tg_id=event.id,
             reply_to_text=answered_desc,
         )
+        for label, image_bytes in formula_images:
+            image = BytesIO(image_bytes)
+            image.name = f"formula-{label}.png"
+            sent_image = await send_with_flood_wait(lambda img=image: client.send_file(
+                event.chat_id, img, reply_to=event.id,
+            ))
+            await db.save_message(
+                0, "ada", f"[формула {label}]", chat_id=event.chat_id, sender_name="Ада",
+                tg_message_id=getattr(sent_image, "id", None), reply_to_tg_id=event.id,
+                reply_to_text=answered_desc,
+            )
 
 @client.on(events.MessageEdited(incoming=True))
 async def on_message_edited(event):

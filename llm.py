@@ -232,6 +232,54 @@ def _to_anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
     return "\n\n".join(system_parts), out
 
 
+_JSON_LATEX_COMMANDS = {
+    "frac", "dfrac", "tfrac", "sqrt", "cdot", "times", "div", "pm", "mp", "flat", "forall",
+    "leq", "geq", "neq", "approx", "equiv", "Rightarrow", "Leftrightarrow",
+    "rightarrow", "leftarrow", "left", "right", "text", "mathrm", "mathbf", "tau", "tan",
+    "mathbb", "mathcal", "operatorname", "begin", "end", "sum", "prod", "int",
+    "lim", "sin", "cos", "log", "ln", "pi", "theta", "alpha", "beta",
+    "gamma", "delta", "lambda", "mu", "nu", "rho", "sigma", "omega", "phi",
+    "psi", "Delta", "Sigma", "Omega", "infty", "partial", "nabla", "dots",
+    "ldots", "cdots", "quad", "qquad", "overline", "underline", "vec", "hat",
+    "bar", "cases", "displaystyle", "underbrace", "overbrace", "underline", "not",
+    "nexists", "newcommand", "newenvironment", "newline", "nmid", "nwarrow", "nearrow",
+    "rm", "Re", "rangle", "rbrace", "rceil", "rfloor", "rvert", "right",
+    "big", "Big", "bigl", "bigr", "Bigl", "Bigr", "bf", "boldsymbol",
+}
+
+
+def _repair_latex_json_backslashes(value: str) -> str:
+    """Repair common raw LaTeX escapes inside JSON strings from imperfect models."""
+    out = []
+    in_string = False
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char == '"':
+            in_string = not in_string
+            out.append(char)
+            index += 1
+            continue
+        if in_string and char == "\\" and index + 1 < len(value):
+            command = re.match(r"\\([A-Za-z]+)", value[index:])
+            if command and command.group(1) in _JSON_LATEX_COMMANDS:
+                out.append("\\\\" + command.group(1))
+                index += 1 + len(command.group(1))
+                continue
+            following = value[index + 1]
+            if following in '"\\/bfnrt' or (
+                following == "u" and re.match(r"\\u[0-9a-fA-F]{4}", value[index:])
+            ):
+                out.append(char + following)
+            else:
+                out.append("\\\\")
+            index += 2
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 class UniversalAgent:
     def __init__(self, tools_instance: AgentTools):
         self.tools = tools_instance
@@ -546,10 +594,14 @@ class UniversalAgent:
         start, end = candidate.find("{"), candidate.rfind("}")
         data = None
         if start != -1 and end > start:
+            raw_json = candidate[start:end + 1]
             try:
-                data = json.loads(candidate[start:end + 1], strict=False)
+                data = json.loads(_repair_latex_json_backslashes(raw_json), strict=False)
             except ValueError:
-                data = None
+                try:
+                    data = json.loads(raw_json, strict=False)
+                except ValueError:
+                    data = None
         if not isinstance(data, dict) or not ({"must_reply", "messages"} & data.keys()):
             parts = UniversalAgent._split_reply(text)
             return bool(parts), parts
