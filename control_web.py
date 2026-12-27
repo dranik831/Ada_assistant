@@ -43,7 +43,7 @@ def telegram_actor(init_data, token, now=None):
 
 _SECRET = re.compile(r"KEY|TOKEN|PASSWORD|SECRET|HASH|PHONE|CREDENTIAL|COOKIE|SESSION", re.I)
 _SAFE_PREFIX = ("TG_", "ADMIN_", "LLM_", "ANTHROPIC_", "GEMINI_", "MODULE_", "CONTROL_", "ADA_",
-                "MINECRAFT_", "EMAIL_", "VISION_", "WHISPER_", "UKRTB_", "AUTONOMY_", "GROUP_", "CONTEXT_")
+                "MINECRAFT_", "EMAIL_", "WHISPER_", "UKRTB_", "AUTONOMY_", "GROUP_", "CONTEXT_")
 _INTERNAL = {"ADA_CONTROL_ENDPOINT", "ADA_CONTROL_SECRET"}
 
 

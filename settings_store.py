@@ -29,14 +29,13 @@ RESOURCES = Path(__file__).resolve().parent / 'config'
 CONTROL_BOT = 'control_bot'
 MODULE_SETTINGS = {
     'aiplayer': ('AIPLAYER_',),
-    'browser_control': ('BROWSER_', 'VISION_'),
+    'browser_control': ('BROWSER_',),
     CONTROL_BOT: ('CONTROL_BOT_', 'CONTROL_WEB_'),
     'email': ('EMAIL_',),
     'minecraft': ('MINECRAFT_',),
     'pc_control': ('SYSTEM_COMMAND_ALLOWLIST',),
     'schedule_college': ('UKRTB_',),
     'secretary': ('SECRETARY_ENABLED', 'SCHEDULE_FILE'),
-    'vision': ('VISION_',),
     'voice': ('VOICE_', 'WHISPER_', 'RIME_'),
 }
 DISABLED_ENV = '# ada-disabled: '

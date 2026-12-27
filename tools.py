@@ -1,9 +1,12 @@
 import asyncio
+import io
+import json
 import logging
 from contextvars import ContextVar
 from pathlib import Path
 import aiohttp
 import trafilatura
+from urllib.parse import urlsplit
 from telethon import TelegramClient, errors
 from telethon.utils import get_peer_id
 from telethon.tl.functions.account import UpdateProfileRequest
@@ -80,7 +83,9 @@ class AgentTools:
             "3. search_memory / search_scoped_memory: долговременная память.\n"
             "4. update_my_profile: изменение имени и описания аккаунта.\n"
             "5. set_person_category / set_person_respect / set_mood: управление отношениями и настроением.\n"
-            "6. Инструменты Telegram (диалоги, история, реакции, редактирование и т.д.) — доступны напрямую."
+            "6. search_web / fetch_web_page: поиск и чтение страниц через Vibecode.\n"
+            "7. vibecode_ocr_file / vibecode_asr_file: OCR и распознавание аудио локальных файлов Создателя.\n"
+            "8. Инструменты Telegram (диалоги, история, реакции, редактирование и т.д.) — доступны напрямую."
         )
         modules = module_system.registry().loadable_tool_modules()
         other_modules = [name for name in modules if name != "telegram_tools"]
@@ -92,9 +97,13 @@ class AgentTools:
         return base
 
     async def fetch_web_page(self, url: str) -> str:
-        """Загружает страницу из интернета и извлекает чистый текст статьи."""
+        """Загрузить страницу в Markdown через Vibecode; при отсутствии ключа использовать локальный fetch."""
         logger.info(f"Чтение веб-страницы: {url}")
         try:
+            vibecode = self._vibecode_credentials()
+            if vibecode:
+                _, api_key = vibecode
+                return await self._vibecode_json("fetch", api_key, {"url": url}, limit=14000)
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
             async with aiohttp.ClientSession(headers=headers) as session:
                 async with session.get(url, timeout=12) as resp:
@@ -108,6 +117,112 @@ class AgentTools:
             return text[:3500]
         except Exception as e:
             return f"Ошибка загрузки URL: {e}"
+
+    @staticmethod
+    def _vibecode_credentials():
+        for provider in config.LLM_PROVIDER_CHAIN:
+            if (urlsplit(provider["base_url"]).hostname == "vibecode.moe"
+                    and provider["api_key"].startswith("vk-")):
+                return "https://vibecode.moe/v1/tools", provider["api_key"]
+        return None
+
+    @staticmethod
+    async def _vibecode_json(endpoint: str, api_key: str, payload: dict, *, limit: int = 12000) -> str:
+        base_url = "https://vibecode.moe/v1/tools"
+        headers = {"Authorization": f"Bearer {api_key}"}
+        async with aiohttp.ClientSession(headers=headers) as session:
+            async with session.post(f"{base_url}/{endpoint}", json=payload, timeout=90) as response:
+                body = await response.text()
+                if response.status >= 400:
+                    return f"Vibecode {endpoint}: HTTP {response.status}: {body[:1000]}"
+                try:
+                    result = await response.json(content_type=None)
+                except Exception:
+                    return body[:limit]
+        return json.dumps(result, ensure_ascii=False)[:limit]
+
+    async def search_web(self, query: str, count: int = 5, need_content: bool = True) -> str:
+        """Live web search through the Vibecode tools API."""
+        credentials = self._vibecode_credentials()
+        if not credentials:
+            return "Поиск Vibecode недоступен: нужен активный провайдер vibecode.moe с ключом vk-."
+        _, api_key = credentials
+        query = str(query).strip()[:128]
+        if not query:
+            return "Укажи поисковый запрос."
+        return await self._vibecode_json("search", api_key, {
+            "query": query, "count": max(1, min(int(count), 10)),
+            "need_content": bool(need_content),
+        }, limit=14000)
+
+    async def vibecode_ocr_file(self, path: str, purpose: str = "text_recognition") -> str:
+        """OCR an image or document from the owner's computer through Vibecode."""
+        if not self._pc_allowed():
+            return "OCR локальных файлов доступен только Создателю в личном чате."
+        credentials = self._vibecode_credentials()
+        if not credentials:
+            return "OCR Vibecode недоступен: нужен активный провайдер vibecode.moe с ключом vk-."
+        if purpose not in {"text_recognition", "rich_layout_recognition"}:
+            return "purpose должен быть text_recognition или rich_layout_recognition."
+        file_path = Path(path).resolve()
+        if not file_path.is_file() or file_path.stat().st_size > 31 * 1024 * 1024:
+            return "Файл не найден или превышает ограничение 31 МиБ."
+        _, api_key = credentials
+        with file_path.open("rb") as source:
+            form = aiohttp.FormData()
+            form.add_field("purpose", purpose)
+            form.add_field("file", source, filename=file_path.name)
+            async with aiohttp.ClientSession(headers={"Authorization": f"Bearer {api_key}"}) as session:
+                async with session.post("https://vibecode.moe/v1/tools/ocr", data=form, timeout=180) as response:
+                    body = await response.text()
+                    if response.status >= 400:
+                        return f"OCR Vibecode: HTTP {response.status}: {body[:1000]}"
+                    return body[:20000]
+
+    async def vibecode_asr_file(self, path: str) -> str:
+        """Transcribe an audio file from the owner's computer through Vibecode."""
+        if not self._pc_allowed():
+            return "ASR локальных файлов доступен только Создателю в личном чате."
+        credentials = self._vibecode_credentials()
+        if not credentials:
+            return "ASR Vibecode недоступен: нужен активный провайдер vibecode.moe с ключом vk-."
+        file_path = Path(path).resolve()
+        if not file_path.is_file() or file_path.stat().st_size > 8 * 1024 * 1024:
+            return "Файл не найден или превышает ограничение 8 МиБ."
+        _, api_key = credentials
+        with file_path.open("rb") as source:
+            form = aiohttp.FormData()
+            form.add_field("file", source, filename=file_path.name)
+            async with aiohttp.ClientSession(headers={"Authorization": f"Bearer {api_key}"}) as session:
+                async with session.post("https://vibecode.moe/v1/tools/asr", data=form, timeout=180) as response:
+                    body = await response.text()
+                    if response.status >= 400:
+                        return f"ASR Vibecode: HTTP {response.status}: {body[:1000]}"
+                    return body[:12000]
+
+    async def vibecode_asr_bytes(self, audio: bytes, suffix: str = ".ogg") -> str:
+        """Transcribe a Telegram voice message directly through Vibecode ASR."""
+        credentials = self._vibecode_credentials()
+        if not credentials:
+            raise RuntimeError("ASR Vibecode недоступен: нужен провайдер vibecode.moe с ключом vk-.")
+        if suffix.lower() not in {".ogg", ".wav"} or not audio or len(audio) > 8 * 1024 * 1024:
+            raise ValueError("ASR принимает Ogg Opus или WAV размером до 8 МиБ.")
+        _, api_key = credentials
+        form = aiohttp.FormData()
+        form.add_field(
+            "file", io.BytesIO(audio), filename=f"telegram-audio{suffix}",
+            content_type="audio/ogg" if suffix.lower() == ".ogg" else "audio/wav",
+        )
+        async with aiohttp.ClientSession(headers={"Authorization": f"Bearer {api_key}"}) as session:
+            async with session.post("https://vibecode.moe/v1/tools/asr", data=form, timeout=180) as response:
+                body = await response.text()
+                if response.status >= 400:
+                    raise RuntimeError(f"ASR Vibecode: HTTP {response.status}: {body[:500]}")
+                try:
+                    result = json.loads(body)
+                    return str(result.get("text", "")).strip()
+                except Exception as exc:
+                    raise RuntimeError("ASR Vibecode вернул некорректный ответ.") from exc
 
     async def update_my_profile(self, first_name: str = "", about: str = "") -> str:
         """Изменяет имя и статус (био) Telegram-аккаунта Ады."""

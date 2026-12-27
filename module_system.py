@@ -27,7 +27,6 @@ logger = logging.getLogger("Ada.Modules")
 # Точки расширения. Модуль объявляет обработчик через ctx.register_hook(...).
 HOOK_STARTUP = "startup"                  # async () -> None; после подключения к Telegram
 HOOK_SHUTDOWN = "shutdown"                # async () -> None; при остановке Ады
-HOOK_MEDIA_LABEL = "media_label"          # async (telethon message) -> str; пометка вида «[фото: ...]»
 HOOK_TRANSCRIBE = "transcribe_audio"      # async (bytes, suffix) -> str; речь в текст
 HOOK_AUDIO_RECORDER = "audio_recorder"    # () -> recorder с методами start/stop/cancel и полем active
 HOOK_MESSAGE_CONTEXT = "message_context"  # async (telethon message) -> str; доп. контекст для промпта
@@ -332,18 +331,6 @@ def load_modules(**services) -> ModuleRegistry:
 
 # --- Удобные обёртки для остального кода ---
 
-async def media_label(message) -> str:
-    """Describe supported media, retaining its presence when vision is unavailable."""
-    label = await _registry.call_first(HOOK_MEDIA_LABEL, message)
-    if label:
-        return label
-    if getattr(message, "sticker", None):
-        return "[стикер: не удалось рассмотреть]"
-    if getattr(message, "photo", None):
-        return "[фото: не удалось рассмотреть]"
-    return ""
-
-
 async def message_context(message) -> str:
     """Дополнительный контекст от модулей для системного промпта."""
     parts = await _registry.call_all(HOOK_MESSAGE_CONTEXT, message)
@@ -367,10 +354,6 @@ def start_local_menu(on_submit, transcribe) -> bool:
 
 def voice_available() -> bool:
     return _registry.has_hook(HOOK_TRANSCRIBE)
-
-
-def vision_available() -> bool:
-    return _registry.has_hook(HOOK_MEDIA_LABEL)
 
 
 async def run_startup_hooks() -> None:

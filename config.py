@@ -1,4 +1,5 @@
 import os
+import logging
 from dotenv import load_dotenv
 from settings_store import (BASE_DIR, CACHE_DIR, DATA_DIR, ENV_FILE, LOGS_DIR, MODULES_DIR,
                             PERSONALITY_FILE, PERSONA_LOCAL_FILE, as_text, refresh)
@@ -65,6 +66,7 @@ LLM_MAX_STEPS = max(1, min(50, int(setting("LLM_MAX_STEPS", "10"))))
 LLM_FALLBACK_MESSAGES = max(1, min(1000, int(setting("LLM_FALLBACK_MESSAGES", "20"))))
 
 _KNOWN_LLM_PROVIDERS = {"gemini", "openai_compatible", "anthropic"}
+_logger = logging.getLogger("Ada.Config")
 
 
 def _provider_settings(kind: str) -> dict:
@@ -96,15 +98,21 @@ def _build_provider_chain() -> list[dict]:
             f"Доступны: {', '.join(sorted(_KNOWN_LLM_PROVIDERS))}."
         )
     chain = [_provider_settings(kind) for kind in kinds]
-    # Провайдер без ключа бесполезен в цепочке — пропускаем его молча.
-    return [item for item in chain if item["api_key"]]
+    missing_keys = [item["kind"] for item in chain if not item["api_key"]]
+    if missing_keys:
+        _logger.warning(
+            "Провайдеры %s указаны в LLM_PROVIDERS, но исключены из цепочки: для них не задан API-ключ",
+            ", ".join(missing_keys),
+        )
+    active = [item for item in chain if item["api_key"]]
+    _logger.info("Цепочка LLM: %s", " -> ".join(item["kind"] for item in active) or "пустая")
+    return active
 
 
 # Цепочка провайдеров в порядке приоритета: [{"kind", "base_url", "api_key", "model"}, ...]
 LLM_PROVIDER_CHAIN = _build_provider_chain()
 
-# Обратная совместимость: "активный" провайдер — первый в цепочке (используется
-# модулями, которым не нужна отказоустойчивость, например vision).
+# Обратная совместимость: "активный" провайдер — первый в цепочке.
 _primary = LLM_PROVIDER_CHAIN[0] if LLM_PROVIDER_CHAIN else _provider_settings("openai_compatible")
 ACTIVE_LLM_BASE_URL = _primary["base_url"]
 ACTIVE_LLM_API_KEY = _primary["api_key"]
@@ -151,12 +159,6 @@ CONTEXT_FORGET_MINUTES = max(1, int(setting("CONTEXT_FORGET_MINUTES", "20")))
 
 # Распознавание речи
 VOICE_ENABLED = setting("VOICE_ENABLED", "true").lower() == "true"
-# Пустой VISION_BASE_URL (по умолчанию) — модуль vision использует основной
-# LLM-провайдер (ACTIVE_LLM_*) вместо отдельной vision-модели.
-VISION_BASE_URL = setting("VISION_BASE_URL", "").strip()
-VISION_MODEL = setting("VISION_MODEL", "").strip()
-VISION_API_KEY = setting("VISION_API_KEY", "").strip()
-VISION_TIMEOUT_SECONDS = max(5, int(setting("VISION_TIMEOUT_SECONDS", "120")))
 BROWSER_HEADLESS = setting("BROWSER_HEADLESS", "true").strip().lower() not in {"false", "0", "no", "off"}
 WHISPER_MODE = setting("WHISPER_MODE", "local").strip().lower()
 WHISPER_API_URL = setting("WHISPER_API_URL", "").strip()

@@ -10,9 +10,12 @@ send_file нужен ядру для ответов с файлами в раз�
 """
 
 import logging
+import time
 
 from telethon.tl.functions.messages import DeleteMessagesRequest, EditMessageRequest, SendReactionRequest
-from telethon.tl.types import ReactionEmoji, User
+from telethon.tl.functions.messages import GetStickerSetRequest
+from telethon.tl.types import InputStickerSetShortName, ReactionEmoji, User
+from telethon.utils import get_peer_id
 
 from module_system import ModuleContext
 
@@ -30,6 +33,44 @@ def _entity_ref(target: str):
 def setup(ctx: ModuleContext) -> None:
     client = ctx.client
     db = ctx.db
+    sticker_cache = {"expires": 0.0, "items": []}
+
+    async def send_sticker(emoji: str = "") -> str:
+        """Send a sticker from Ada's own pack to the current chat, without uploading image data to the LLM."""
+        chat_id = ctx.tools._chat_context.get() if ctx.tools else 0
+        if not chat_id:
+            return "Стикер можно отправить только в рамках текущего чата."
+        try:
+            now = time.monotonic()
+            if now >= sticker_cache["expires"]:
+                result = await client(GetStickerSetRequest(
+                    stickerset=InputStickerSetShortName("AdaDranikTyan"), hash=0,
+                ))
+                emoji_by_id = {}
+                for pack in result.packs or []:
+                    for doc_id in pack.documents:
+                        emoji_by_id.setdefault(doc_id, pack.emoticon or "")
+                sticker_cache["items"] = [
+                    (emoji_by_id.get(document.id, ""), document)
+                    for document in result.documents
+                ]
+                sticker_cache["expires"] = now + 900
+            items = sticker_cache["items"]
+            if not items:
+                return "Набор стикеров Ады пуст или недоступен."
+            wanted = (emoji or "").strip()
+            matched = [doc for label, doc in items if wanted and wanted in label]
+            document = (matched or [doc for _, doc in items])[0]
+            entity = await client.get_entity(chat_id)
+            sent = await ctx.tools._send(lambda: client.send_file(entity, document, force_document=False))
+            await db.save_message(
+                0, "ada", f"[стикер {wanted or 'из набора Ады'}]", chat_id=get_peer_id(entity),
+                sender_name="Ада", tg_message_id=getattr(sent, "id", None),
+            )
+            return f"Стикер отправлен{f' ({wanted})' if matched else ''}."
+        except Exception as exc:
+            logger.warning("Не удалось отправить стикер из набора Ады: %s", type(exc).__name__)
+            return "Не удалось отправить стикер из набора Ады."
 
     async def list_dialogs(limit: int = 30) -> str:
         """Возвращает список последних диалогов аккаунта."""
@@ -174,6 +215,13 @@ def setup(ctx: ModuleContext) -> None:
             return f"Не удалось получить информацию о чате: {exc}"
 
     target_id = {"target": {"type": "string"}, "message_id": {"type": "integer"}}
+    ctx.register_tool(
+        "send_sticker", send_sticker,
+        "Отправить один стикер из личного набора Ады в текущий чат. Передай emoji для подбора по настроению "
+        "(например 🙂, ❤️, 😢, 😡); если подходящего нет, отправится первый стикер. Вызывай только когда "
+        "стикер естественно подходит к разговору или собеседник прямо его попросил. Картинка модели не передаётся.",
+        {"emoji": {"type": "string", "description": "Эмодзи или короткое настроение для подбора стикера"}}, [],
+    )
     ctx.register_tool("list_dialogs", list_dialogs, "Получить список последних диалогов Telegram.",
                       {"limit": {"type": "integer"}}, [])
     ctx.register_tool("read_chat_history", read_chat_history, "Прочитать последние сообщения личного чата или группы.",
@@ -203,5 +251,5 @@ def setup(ctx: ModuleContext) -> None:
     ctx.register_capability(
         "list_dialogs / read_chat_history / search_telegram / find_contact / edit_message / delete_message / "
         "reply_to_message / react_to_message / forward_message / pin_message / mark_chat_read / "
-        "get_group_members / get_chat_info: управление сообщениями и диалогами Telegram."
+        "get_group_members / get_chat_info / send_sticker: управление сообщениями Telegram и отправка стикеров из личного набора Ады."
     )

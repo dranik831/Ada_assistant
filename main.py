@@ -254,7 +254,7 @@ async def describe_reply(reply_msg, my_id: int) -> str:
             author = display_name(await reply_msg.get_sender())
         except Exception:
             author = "Неизвестно"
-    label = await module_system.media_label(reply_msg)
+    label = "[стикер]" if reply_msg.sticker else "[фото]" if reply_msg.photo else ""
     body = f"{label} {reply_msg.text or ''}".strip() or ("[медиа]" if reply_msg.media else "")
     return f"{author}: «{_short(body, 500)}»"
 
@@ -401,10 +401,34 @@ async def process_incoming_message(event):
     if event.is_private and re.fullmatch(r"редакт(?:р)?ирование(?:\s+8338)?", text, re.IGNORECASE):
         await event.reply("перенесено в бота")
         return
-    if event.message.voice or event.message.audio or event.message.video_note:
-        await event.reply("Я не могу прослушивать голосовые и звонки. Напиши это текстом — так будет удобнее.")
+    if event.message.voice or event.message.audio:
+        mime_type = getattr(event.message.file, "mime_type", "") or ""
+        suffix = ".ogg" if event.message.voice or "ogg" in mime_type else (
+            ".wav" if "wav" in mime_type else ""
+        )
+        if not suffix:
+            await event.reply("Для распознавания отправь голосовое в Telegram или аудио Ogg/WAV.")
+            return
+        try:
+            audio_bytes = await event.message.download_media(bytes)
+            text = await tools.vibecode_asr_bytes(audio_bytes, suffix)
+            if not text:
+                await event.reply("Не получилось распознать речь в аудио.")
+                return
+            text = f"[расшифровка голосового: {text}]"
+        except Exception as exc:
+            logger.warning("ASR не обработал сообщение %s: %s", event.id, type(exc).__name__)
+            await event.reply("Не получилось распознать голосовое через Vibecode.")
+            return
+    elif event.message.video_note:
+        await event.reply("Кружочки пока не распознаю. Отправь голосовое или аудио Ogg/WAV.")
         return
-    label = await module_system.media_label(event.message)
+    label = ""
+    if event.message.sticker:
+        sticker_emoji = getattr(event.message.file, "emoji", None) or ""
+        label = f"[стикер{': ' + sticker_emoji if sticker_emoji else ''}]"
+    elif event.message.photo:
+        label = "[фото]"
     text = f"{label} {text}".strip() if label else text
     if not text:
         return
@@ -510,6 +534,33 @@ async def process_incoming_message(event):
     if not should_reply:
         return
 
+    item["media_parts"] = []
+    for media_message, media_label in (
+        (event.message, label),
+        (reply_msg, "[изображение из сообщения, на которое ответили]"),
+    ):
+        if not media_message or not (media_message.photo or media_message.sticker):
+            continue
+        try:
+            mime_type = getattr(media_message.file, "mime_type", None) or (
+                "image/webp" if media_message.sticker else "image/jpeg"
+            )
+            raw_media = await media_message.download_media(bytes)
+            if media_message.sticker and not mime_type.startswith("image/"):
+                # TGS/WEBM stickers cannot be represented as image blocks. Send
+                # Telegram's static thumbnail so the same chat model can inspect it.
+                raw_media = await media_message.download_media(bytes, thumb=0)
+                mime_type = "image/webp"
+            if not mime_type.startswith("image/"):
+                continue
+            if raw_media:
+                item["media_parts"].append({
+                    "type": "image_data", "mime_type": mime_type, "data": raw_media,
+                    "label": media_label or "[изображение]",
+                })
+        except Exception:
+            logger.exception("Не удалось загрузить изображение сообщения %s", media_message.id)
+
     is_muted = await db.get_kv("muted", "false")
     if is_muted == "true" and not is_admin:
         return
@@ -530,6 +581,7 @@ async def process_incoming_message(event):
         chat_context += "[Ада наблюдала пакет сообщений группы и теперь решает, уместно ли вмешаться.]\n"
     text = "\n".join(entry["text"] for entry in items)
     incoming_lines = "\n".join(entry["line"] for entry in items)
+    media_parts = [part for entry in items for part in entry.get("media_parts", [])]
     current_ids = [entry["id"] for entry in items]
     allow_browser = event.is_private and is_admin and not any(entry["forwarded"] for entry in items)
 
@@ -557,6 +609,7 @@ async def process_incoming_message(event):
                 allow_memory_write=explicit_memory_request,
                 current_message_ids=current_ids,
                 allow_browser=allow_browser,
+                media_parts=media_parts,
             )
     logger.debug("Chat response chat=%s completed in %.3fs", chat_id, perf_counter() - response_started)
 

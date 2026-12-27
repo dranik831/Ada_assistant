@@ -9,7 +9,7 @@
 Имя папки задаёт ключ в разделе `modules`:
 
 ```json
-{"modules": {"vision": true, "voice": false}}
+{"modules": {"voice": false}}
 ```
 
 Это фрагмент конфига: измените нужный ключ, сохранив остальные. При первом обнаружении пакет получает `false`.
@@ -140,14 +140,13 @@ if not ctx.tools._pc_allowed():
 | --- | --- | --- |
 | `HOOK_STARTUP` | `async () -> None` | после подключения к Telegram |
 | `HOOK_SHUTDOWN` | `async () -> None` | при остановке Ады |
-| `HOOK_MEDIA_LABEL` | `async (message) -> str` | нужна текстовая пометка к медиа, например `[фото: ...]` |
 | `HOOK_MESSAGE_CONTEXT` | `async (message) -> str` | дополнительный контекст сообщения для промпта |
 | `HOOK_TRANSCRIBE` | `async (bytes, suffix) -> str` | речь в текст |
 | `HOOK_AUDIO_RECORDER` | `() -> recorder` | диктофон с `start/stop/cancel` и полем `active` |
 | `HOOK_AUTONOMY_TICK` | `async (autonomy: AutonomyEngine) -> None` | каждый цикл автономности (``AUTONOMY_CHECK_INTERVAL``) |
 | `HOOK_LOCAL_MENU` | `(on_submit, transcribe) -> bool` | запускает локальное меню ПК (Ctrl+Alt+A) |
 
-`HOOK_MEDIA_LABEL`, `HOOK_TRANSCRIBE`, `HOOK_AUDIO_RECORDER` и `HOOK_LOCAL_MENU` берут
+`HOOK_TRANSCRIBE`, `HOOK_AUDIO_RECORDER` и `HOOK_LOCAL_MENU` берут
 результат первого модуля, который вернул непустое значение. `HOOK_STARTUP`,
 `HOOK_SHUTDOWN`, `HOOK_MESSAGE_CONTEXT` и `HOOK_AUTONOMY_TICK` вызывают все подписанные
 модули. `autonomy` в `HOOK_AUTONOMY_TICK` — это `AutonomyEngine` (`autonomy.py`): даёт
@@ -167,7 +166,6 @@ if not ctx.tools._pc_allowed():
 
 | Модуль | Флаг | Что даёт |
 | --- | --- | --- |
-| `vision` | `MODULE_VISION` | описание фото и стикеров, инструмент `look_at_screen` |
 | `voice` | `MODULE_VOICE` | запись, распознавание речи и озвучивание |
 
 ### Voice
