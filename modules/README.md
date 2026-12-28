@@ -176,17 +176,11 @@ if not ctx.tools._pc_allowed():
 
 ```powershell
 $pet = Get-Content data/pet-endpoint.json -Raw | ConvertFrom-Json
-$parameters = @{
-  animation = 'work'
-  text = 'Сейчас посмотрю'
-  animation_duration_ms = 2500
-  text_duration_ms = 5000
-}
-$query = ($parameters.GetEnumerator() | ForEach-Object {
-  "$([Uri]::EscapeDataString($_.Key))=$([Uri]::EscapeDataString([string]$_.Value))"
-}) -join '&'
-Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:$($pet.port)/ada?$query"
+$data = "text='Сейчас посмотрю'; text_ms=5000; animation=watch; animation_ms=10000"
+Invoke-RestMethod "http://127.0.0.1:$($pet.port)/ada?data=$([Uri]::EscapeDataString($data))"
 ```
+
+В `data` поля разделяются `;`. Текст заключайте в одинарные или двойные кавычки: внутри кавычек `;` остаётся частью текста, а кавычку того же вида и обратную косую черту можно экранировать через `\`. `text_ms` и `animation_ms` сокращают имена таймеров. Отдельные URL-параметры, например `?animation=idle`, тоже работают.
 
 Можно передать только `text` (до 400 символов) или только `animation`: `idle`, `work`, `watch`, `click`. Пустой `text` сворачивает панель. `animation_duration_ms` и `text_duration_ms` задают независимые таймеры от 0 до 60000 мс; `0` отключает таймер. Старое поле `duration_ms` используется для обоих таймеров, если соответствующие отдельные поля не переданы. Без заданной длительности `watch` и `click` завершаются сами. В режиме `watch` Пэт выбирает кадр по текущему направлению от глаз до курсора. В личном чате или локальном меню владелец может попросить Аду показать текст или анимацию через `pet_show`.
 
