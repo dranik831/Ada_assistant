@@ -5,11 +5,12 @@ import os
 import subprocess
 import sys
 from urllib.request import ProxyHandler, Request, build_opener
+from urllib.parse import urlencode
 
 from settings_store import BASE_DIR, DATA_DIR, LOGS_DIR
 
 DESCRIPTION = 'Пет Ады на рабочем столе: анимации и текст'
-VERSION = '1.0'
+VERSION = '1.1'
 ENDPOINT = DATA_DIR / 'pet-endpoint.json'
 ANIMATIONS = ('idle', 'work', 'watch', 'click')
 DURATION_FIELDS = ('duration_ms', 'animation_duration_ms', 'text_duration_ms')
@@ -60,11 +61,13 @@ class PetProcess:
         self.child = None
 
 
-def send(payload, path='/pet'):
+def send(payload, path='/ada'):
     endpoint = json.loads(ENDPOINT.read_text('utf-8'))
-    request = Request(f"http://127.0.0.1:{int(endpoint['port'])}{path}",
-                      data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-                      headers={'Content-Type': 'application/json; charset=utf-8'})
+    query = urlencode(payload, doseq=False) if payload else ''
+    url = f"http://127.0.0.1:{int(endpoint['port'])}{path}"
+    if query:
+        url += '?' + query
+    request = Request(url)
     with build_opener(ProxyHandler({})).open(request, timeout=1) as response:
         return json.load(response)
 

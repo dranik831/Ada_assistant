@@ -172,15 +172,20 @@ if not ctx.tools._pc_allowed():
 
 Включите `pet` во вкладке **Модули**. Лаунчер сразу откроет окно Пета; при запуске Ады отдельно оно откроется после её запуска. Окно Ады поверх рабочего стола остаётся видимым, когда лаунчер свёрнут в трей. Левый клик вызывает короткую реакцию, перетаскивание плавно подтягивает точку `DRAG_ANCHOR` к курсору. Для будущей анимации перетаскивания добавьте `modules/pet/assets/drag.gif`.
 
-Локальный API принимает `POST /pet` только на `127.0.0.1`, без API-ключа. Текущий порт находится в `data/pet-endpoint.json`. Параметр `PET_PORT` в конфиге задаёт фиксированный порт; `0` выбирает свободный. JSON-файл создаётся при запуске окна и удаляется при его закрытии. Новый порт применяется при следующем запуске окна. Пример PowerShell из папки Ады:
+Локальный API принимает `GET /ada` только на `127.0.0.1`, без API-ключа. По умолчанию адрес: `http://127.0.0.1:8338/ada`. Текущий порт также записывается в `data/pet-endpoint.json`. Параметр `PET_PORT` в конфиге позволяет выбрать другой фиксированный порт. JSON-файл создаётся при запуске окна и удаляется при его закрытии. Новый порт применяется при следующем запуске окна. Пример PowerShell из папки Ады:
 
 ```powershell
 $pet = Get-Content data/pet-endpoint.json -Raw | ConvertFrom-Json
-$json = @{ animation = 'work'; text = 'Сейчас посмотрю'; animation_duration_ms = 2500; text_duration_ms = 5000 } |
-  ConvertTo-Json -Compress
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$($pet.port)/pet" `
-  -ContentType 'application/json; charset=utf-8' `
-  -Body ([System.Text.Encoding]::UTF8.GetBytes($json))
+$parameters = @{
+  animation = 'work'
+  text = 'Сейчас посмотрю'
+  animation_duration_ms = 2500
+  text_duration_ms = 5000
+}
+$query = ($parameters.GetEnumerator() | ForEach-Object {
+  "$([Uri]::EscapeDataString($_.Key))=$([Uri]::EscapeDataString([string]$_.Value))"
+}) -join '&'
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:$($pet.port)/ada?$query"
 ```
 
 Можно передать только `text` (до 400 символов) или только `animation`: `idle`, `work`, `watch`, `click`. Пустой `text` сворачивает панель. `animation_duration_ms` и `text_duration_ms` задают независимые таймеры от 0 до 60000 мс; `0` отключает таймер. Старое поле `duration_ms` используется для обоих таймеров, если соответствующие отдельные поля не переданы. Без заданной длительности `watch` и `click` завершаются сами. В режиме `watch` Пэт выбирает кадр по текущему направлению от глаз до курсора. В личном чате или локальном меню владелец может попросить Аду показать текст или анимацию через `pet_show`.

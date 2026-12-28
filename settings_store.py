@@ -239,6 +239,9 @@ def refresh(changes=None):
         settings.update(old.get('disabled_settings', {}))
         settings.update(old.get('settings', {}))
         settings.update(changes.get('settings', {}))
+        if (old.get('settings', {}).get('PET_PORT') == 0
+                and 'PET_PORT' not in changes.get('settings', {})):
+            settings['PET_PORT'] = defaults['PET_PORT']
         for key, value in settings.items():
             if key not in defaults or not (type(value) is type(defaults[key]) or
                     (type(defaults[key]) is float and type(value) is int)):
