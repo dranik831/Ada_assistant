@@ -42,6 +42,7 @@ class Launcher:
         if start_hidden:
             root.withdraw()
         self.config = refresh()
+        self.pet = None
         try:
             prefs = json.loads(PREFERENCES.read_text('utf-8'))
             self.language = prefs.get('language', 'ru')
@@ -69,6 +70,7 @@ class Launcher:
         root.minsize(770, 540)
         root.protocol('WM_DELETE_WINDOW', self.hide_window if sys.platform == 'win32' else self.close)
         self.build()
+        self.perform(self.sync_pet)
         if sys.platform == 'win32':
             self.tray = desktop_tray.create_tray(lambda action: self.results.put(('tray', action)), self.tr)
             self.tray.run_detached()
@@ -80,6 +82,16 @@ class Launcher:
 
     def tr(self, ru, en):
         return en if self.language == 'en' else ru
+
+    def sync_pet(self):
+        if self.config['modules'].get('pet') and (MODULES_DIR / 'pet' / '__init__.py').is_file():
+            if self.pet is None:
+                from modules.pet import PetProcess
+
+                self.pet = PetProcess()
+            self.pet.start()
+        elif self.pet is not None:
+            self.pet.stop()
 
     def worker(self):
         async def loop():
@@ -492,6 +504,7 @@ class Launcher:
             return
         def reload():
             self.config = refresh()
+            self.sync_pet()
             self.config_fields()
             self.module_cards()
             if self.env_original is not None and not self.env_dirty():
@@ -502,6 +515,8 @@ class Launcher:
         try:
             if self.confirm_discard():
                 self.config = refresh({'modules': {name: enabled}})
+                if name == 'pet':
+                    self.sync_pet()
                 self.config_fields()
                 self.module_cards()
                 if self.env_original is not None:
@@ -777,6 +792,8 @@ class Launcher:
             return
         self.downloads.shutdown(wait=False, cancel_futures=True)
         self.closing = True
+        if self.pet is not None:
+            self.perform(self.pet.stop)
         if self.tray is not None:
             self.tray.stop()
         self.busy = True
@@ -807,7 +824,11 @@ def main():
 
 
 if __name__ == '__main__':
-    if getattr(sys, 'frozen', False) and sys.argv[1:] == ['--ada-worker']:
+    if getattr(sys, 'frozen', False) and len(sys.argv) == 4 and sys.argv[1] == '--ada-pet':
+        from modules.pet.desktop import run
+
+        run(int(sys.argv[2]), sys.argv[3])
+    elif getattr(sys, 'frozen', False) and sys.argv[1:] == ['--ada-worker']:
         import traceback
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
         with (LOGS_DIR / 'launcher-worker.log').open('a', encoding='utf-8', buffering=1) as error_log:

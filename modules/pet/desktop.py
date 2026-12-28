@@ -1,0 +1,231 @@
+"""Transparent Windows overlay and animation loop."""
+import ctypes
+import random
+import time
+import tkinter as tk
+from ctypes import wintypes
+from pathlib import Path
+from queue import Empty, Queue
+
+from PIL import Image, ImageOps, ImageSequence, ImageTk
+
+from process_lock import InstanceRunning, instance_lock
+from settings_store import DATA_DIR, refresh
+
+from . import ENDPOINT
+from .endpoint import serve
+
+ASSETS = Path(__file__).with_name('assets')
+TRANSPARENT = '#ff00fe'
+WIDTH, HEIGHT = 342, 360
+SEAT_Y = 169
+DRAG_ANCHOR = (WIDTH // 2, 80)
+PANEL_COLOR = '#141316'
+
+
+class PetWindow:
+    def __init__(self, root, commands):
+        self.root, self.commands = root, commands
+        root.title('Ada Pet')
+        root.overrideredirect(True)
+        root.wm_attributes('-topmost', True, '-transparentcolor', TRANSPARENT, '-toolwindow', True)
+        x = max(0, root.winfo_screenwidth() - WIDTH - 28)
+        y = max(0, root.winfo_screenheight() - HEIGHT - 56)
+        root.geometry(f'{WIDTH}x{HEIGHT}+{x}+{y}')
+        self.position = (float(x), float(y))
+        self.target = self.position
+        self.press = None
+        self.dragging = False
+        self.moving = False
+        self.clips = {name: self.load_clip(name) for name in ('idle', 'work', 'watch')}
+        self.clips['click'] = [(frame, mirror, min(delay, .095))
+                               for frame, mirror, delay in self.clips['idle']]
+        # Replace this alias with a dedicated drag.gif when its frames are ready.
+        self.clips['drag'] = self.load_clip('drag') if (ASSETS / 'drag.gif').is_file() else self.clips['idle']
+        self.animation = 'idle'
+        self.animation_until = None
+        self.text_until = None
+        self.frame = 0
+        now = time.monotonic()
+        self.next_frame = now
+        self.next_watch = now + random.uniform(15, 55)
+        self.height = 9.0
+        self.width = 104.0
+        self.text = ''
+        self.expanded_height = 9
+        self.canvas = tk.Canvas(root, width=WIDTH, height=HEIGHT, bg=TRANSPARENT, highlightthickness=0)
+        self.canvas.pack()
+        self.panel = self.canvas.create_polygon(0, 0, 0, 0, smooth=True, fill=PANEL_COLOR)
+        self.caption = self.canvas.create_text(20, SEAT_Y + 14, anchor='nw', width=WIDTH - 40,
+                                               font=('Segoe UI', 11), fill='#f5f1ed', state='hidden')
+        self.sprite = self.canvas.create_image(WIDTH // 2, 0, anchor='n', tags=('pet',))
+        self.canvas.tag_bind('pet', '<ButtonPress-1>', self.on_press)
+        self.canvas.bind('<B1-Motion>', self.on_motion)
+        self.canvas.bind('<ButtonRelease-1>', self.on_release)
+        root.update_idletasks()
+        user32 = ctypes.windll.user32
+        user32.GetParent.argtypes = [wintypes.HWND]
+        user32.GetParent.restype = wintypes.HWND
+        self.hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
+        self.set_window_pos = user32.SetWindowPos
+        self.set_window_pos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        self.last_position = (x, y)
+        self.tick()
+
+    @staticmethod
+    def load_clip(name):
+        with Image.open(ASSETS / f'{name}.gif') as clip:
+            return [(ImageTk.PhotoImage(rgba), ImageTk.PhotoImage(ImageOps.mirror(rgba)),
+                     max(.03, frame.info.get('duration', 100) / 1000))
+                    for frame in ImageSequence.Iterator(clip) for rgba in (frame.convert('RGBA'),)]
+
+    def on_press(self, event):
+        self.press = (event.x_root, event.y_root)
+        self.canvas.grab_set()
+
+    def on_motion(self, event):
+        if self.press is None:
+            return
+        if not self.dragging and max(abs(event.x_root - self.press[0]), abs(event.y_root - self.press[1])) >= 5:
+            self.dragging = True
+            self.select('drag')
+        if self.dragging:
+            self.moving = True
+            self.target = (event.x_root - DRAG_ANCHOR[0], event.y_root - DRAG_ANCHOR[1])
+
+    def on_release(self, event):
+        if self.press is None:
+            return
+        self.on_motion(event)
+        self.canvas.grab_release()
+        self.press = None
+        if self.dragging:
+            self.dragging = False
+            self.select('idle')
+        else:
+            self.select('click', .62)
+
+    def select(self, name, seconds=None):
+        now = time.monotonic()
+        self.animation = name
+        self.animation_until = now + seconds if seconds else None
+        self.frame = 0
+        self.next_frame = now
+        if name == 'idle':
+            self.next_watch = now + random.uniform(15, 55)
+
+    def update_panel(self):
+        target_height = self.expanded_height if self.text else 9
+        target_width = WIDTH - 12 if self.text else 104
+        self.width += (target_width - self.width) * .19
+        self.height += (target_height - self.height) * .19
+        self.canvas.itemconfigure(self.caption, state='normal' if self.text and
+                                  abs(self.height - target_height) < 3 and abs(self.width - target_width) < 6 else 'hidden')
+        left, right = (WIDTH - self.width) / 2, (WIDTH + self.width) / 2
+        top, bottom = SEAT_Y, SEAT_Y + self.height
+        r = min(13, self.height / 2)
+        self.canvas.coords(self.panel, left+r, top, right-r, top, right, top, right, top+r,
+                           right, bottom-r, right, bottom, right-r, bottom, left+r, bottom,
+                           left, bottom, left, bottom-r, left, top+r, left, top, left+r, top)
+
+    def set_text(self, text):
+        self.text = ' '.join(text.split())
+        if not self.text:
+            return
+        self.canvas.itemconfigure(self.caption, text=self.text, state='normal')
+        for size in range(11, 5, -1):
+            self.canvas.itemconfigure(self.caption, font=('Segoe UI', size))
+            bounds = self.canvas.bbox(self.caption)
+            self.expanded_height = bounds[3] - SEAT_Y + 14
+            if self.expanded_height <= HEIGHT - SEAT_Y - 4:
+                break
+
+    def tick(self):
+        now = time.monotonic()
+        while True:
+            try:
+                command = self.commands.get_nowait()
+            except Empty:
+                break
+            if command is None:
+                self.root.destroy()
+                return
+            duration = command.get('duration_ms')
+            if 'animation' in command and not self.dragging:
+                default = {'click': .62, 'watch': 5}.get(command['animation'])
+                self.select(command['animation'], duration / 1000 if duration is not None else default)
+            if 'text' in command:
+                self.set_text(command['text'])
+                self.text_until = now + duration / 1000 if duration else None
+        if self.text_until is not None and now >= self.text_until:
+            self.text, self.text_until = '', None
+        if self.animation_until is not None and now >= self.animation_until:
+            self.select('idle')
+        if self.animation == 'idle' and now >= self.next_watch and self.press is None:
+            self.select('watch', random.uniform(3, 7))
+        if self.moving:
+            if self.dragging:
+                px, py = self.root.winfo_pointerxy()
+                self.target = (px - DRAG_ANCHOR[0], py - DRAG_ANCHOR[1])
+            self.position = tuple(goal if abs(goal - current) < .6 else current + (goal - current) * .25
+                                  for current, goal in zip(self.position, self.target))
+            self.moving = self.dragging or self.position != self.target
+            position = tuple(round(value) for value in self.position)
+            if position != self.last_position:
+                self.set_window_pos(self.hwnd, None, *position, 0, 0, 0x0015)
+                self.last_position = position
+        clip = self.clips[self.animation]
+        if now >= self.next_frame:
+            frame = clip[self.frame]
+            self.visible_frame = frame
+            self.next_frame = now + frame[2]
+            self.frame = min(self.frame + 1, len(clip) - 1) if self.animation == 'watch' else (self.frame + 1) % len(clip)
+        mirror = self.animation == 'watch' and self.root.winfo_pointerx() < self.position[0] + WIDTH / 2
+        self.canvas.itemconfigure(self.sprite, image=self.visible_frame[bool(mirror)])
+        self.update_panel()
+        self.root.after(16 if self.moving else 32, self.tick)
+
+
+def run(parent_pid, launch_id):
+    try:
+        with instance_lock(DATA_DIR / 'pet.lock'):
+            run_window(parent_pid, launch_id)
+    except InstanceRunning:
+        return
+
+
+def run_window(parent_pid, launch_id):
+    kernel = ctypes.windll.kernel32
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    parent = kernel.OpenProcess(0x00100000, False, parent_pid)
+    if not parent:
+        return
+    try:
+        config = refresh()
+        if not config['modules'].get('pet'):
+            return
+        root = tk.Tk()
+        root.withdraw()
+        commands = Queue(maxsize=32)
+        PetWindow(root, commands)
+        server = serve(commands, config['settings']['PET_PORT'], launch_id)
+        try:
+            def watch_parent():
+                if kernel.WaitForSingleObject(parent, 0) == 258:
+                    root.after(1000, watch_parent)
+                else:
+                    root.destroy()
+
+            root.deiconify()
+            watch_parent()
+            root.mainloop()
+        finally:
+            server.shutdown()
+            server.server_close()
+            ENDPOINT.unlink(missing_ok=True)
+    finally:
+        kernel.CloseHandle(parent)

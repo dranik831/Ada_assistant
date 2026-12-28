@@ -34,6 +34,7 @@ MODULE_SETTINGS = {
     'email': ('EMAIL_',),
     'minecraft': ('MINECRAFT_',),
     'pc_control': ('SYSTEM_COMMAND_ALLOWLIST',),
+    'pet': ('PET_',),
     'schedule_college': ('UKRTB_',),
     'secretary': ('SECRETARY_ENABLED', 'SCHEDULE_FILE'),
     'voice': ('VOICE_', 'WHISPER_', 'RIME_'),
@@ -254,6 +255,8 @@ def refresh(changes=None):
             raise ValueError('Module flags must be JSON booleans')
         if not 1 <= settings['CONTROL_WEB_PORT'] <= 65535:
             raise ValueError('Invalid control port')
+        if not 0 <= settings['PET_PORT'] <= 65535:
+            raise ValueError('Invalid pet port')
         if not 1 <= settings['LLM_MAX_STEPS'] <= 50:
             raise ValueError('LLM_MAX_STEPS must be between 1 and 50')
         if not 1 <= settings['LLM_FALLBACK_MESSAGES'] <= 1000:
