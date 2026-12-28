@@ -176,12 +176,14 @@ if not ctx.tools._pc_allowed():
 
 ```powershell
 $pet = Get-Content data/pet-endpoint.json -Raw | ConvertFrom-Json
+$json = @{ animation = 'work'; text = 'Сейчас посмотрю'; animation_duration_ms = 2500; text_duration_ms = 5000 } |
+  ConvertTo-Json -Compress
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$($pet.port)/pet" `
-  -Headers @{ Authorization = "Bearer $($pet.token)" } -ContentType 'application/json' `
-  -Body '{"animation":"work","text":"Working...","duration_ms":5000}'
+  -Headers @{ Authorization = "Bearer $($pet.token)" } -ContentType 'application/json; charset=utf-8' `
+  -Body ([System.Text.Encoding]::UTF8.GetBytes($json))
 ```
 
-Можно передать только `text` (до 400 символов) или только `animation`: `idle`, `work`, `watch`, `click`. Пустой `text` сворачивает панель. `duration_ms` задаёт время показа; `0` оставляет состояние до следующей команды или взаимодействия. Без длительности `watch` и `click` завершаются сами. В личном чате или локальном меню владелец может попросить Аду показать текст или анимацию через `pet_show`.
+Можно передать только `text` (до 400 символов) или только `animation`: `idle`, `work`, `watch`, `click`. Пустой `text` сворачивает панель. `animation_duration_ms` и `text_duration_ms` задают независимые таймеры от 0 до 60000 мс; `0` отключает таймер. Старое поле `duration_ms` используется для обоих таймеров, если соответствующие отдельные поля не переданы. Без заданной длительности `watch` и `click` завершаются сами. В режиме `watch` Пэт выбирает кадр по текущему направлению от глаз до курсора. В личном чате или локальном меню владелец может попросить Аду показать текст или анимацию через `pet_show`.
 
 ### Voice
 

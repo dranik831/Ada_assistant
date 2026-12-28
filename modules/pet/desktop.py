@@ -1,5 +1,6 @@
 """Transparent Windows overlay and animation loop."""
 import ctypes
+import math
 import random
 import time
 import tkinter as tk
@@ -20,6 +21,9 @@ TRANSPARENT = '#ff00fe'
 WIDTH, HEIGHT = 342, 360
 SEAT_Y = 169
 DRAG_ANCHOR = (WIDTH // 2, 80)
+WATCH_ORIGIN = (WIDTH // 2, 61)
+# The first two source frames blink; use only the open-eye poses for tracking.
+WATCH_DOWN, WATCH_SIDE, WATCH_UP = 2, 5, 7
 PANEL_COLOR = '#141316'
 
 
@@ -141,6 +145,17 @@ class PetWindow:
             if self.expanded_height <= HEIGHT - SEAT_Y - 4:
                 break
 
+    def watch_frame(self):
+        px, py = self.root.winfo_pointerxy()
+        x, y = self.last_position
+        dx, dy = px - x - WATCH_ORIGIN[0], py - y - WATCH_ORIGIN[1]
+        clip = self.clips['watch']
+        # Original poses look down, then left, then up-left. Mirror for the right side.
+        angle = math.atan2(-dy, abs(dx)) / (math.pi / 2)
+        steps = WATCH_UP - WATCH_SIDE if angle > 0 else WATCH_SIDE - WATCH_DOWN
+        index = round(WATCH_SIDE + angle * steps)
+        return clip[index][dx > 0]
+
     def tick(self):
         now = time.monotonic()
         while True:
@@ -151,11 +166,13 @@ class PetWindow:
             if command is None:
                 self.root.destroy()
                 return
-            duration = command.get('duration_ms')
+            shared_duration = command.get('duration_ms')
             if 'animation' in command and not self.dragging:
+                duration = command.get('animation_duration_ms', shared_duration)
                 default = {'click': .62, 'watch': 5}.get(command['animation'])
                 self.select(command['animation'], duration / 1000 if duration is not None else default)
             if 'text' in command:
+                duration = command.get('text_duration_ms', shared_duration)
                 self.set_text(command['text'])
                 self.text_until = now + duration / 1000 if duration else None
         if self.text_until is not None and now >= self.text_until:
@@ -175,16 +192,16 @@ class PetWindow:
             if position != self.last_position:
                 self.set_window_pos(self.hwnd, None, *position, 0, 0, 0x0015)
                 self.last_position = position
-        clip = self.clips[self.animation]
-        if now >= self.next_frame:
-            frame = clip[self.frame]
-            self.visible_frame = frame
-            self.next_frame = now + frame[2]
-            self.frame = min(self.frame + 1, len(clip) - 1) if self.animation == 'watch' else (self.frame + 1) % len(clip)
-        mirror = self.animation == 'watch' and self.root.winfo_pointerx() < self.position[0] + WIDTH / 2
-        self.canvas.itemconfigure(self.sprite, image=self.visible_frame[bool(mirror)])
+        if self.animation == 'watch':
+            self.canvas.itemconfigure(self.sprite, image=self.watch_frame())
+        elif now >= self.next_frame:
+            clip = self.clips[self.animation]
+            frame, _, delay = clip[self.frame]
+            self.canvas.itemconfigure(self.sprite, image=frame)
+            self.next_frame = now + delay
+            self.frame = (self.frame + 1) % len(clip)
         self.update_panel()
-        self.root.after(16 if self.moving else 32, self.tick)
+        self.root.after(16 if self.moving or self.animation == 'watch' else 32, self.tick)
 
 
 def run(parent_pid, launch_id):

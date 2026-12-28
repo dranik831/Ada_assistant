@@ -8,23 +8,7 @@ from threading import Thread
 
 from settings_store import _write
 
-from . import ANIMATIONS, ENDPOINT
-
-
-def validate(payload):
-    if not isinstance(payload, dict) or not payload or payload.keys() - {'animation', 'text', 'duration_ms'}:
-        raise ValueError('Expected animation, text, or both.')
-    if not payload.keys() & {'text', 'animation'}:
-        raise ValueError('Expected animation or text.')
-    if 'animation' in payload and payload['animation'] not in ANIMATIONS:
-        raise ValueError('Unknown animation.')
-    if 'text' in payload and (not isinstance(payload['text'], str) or len(payload['text']) > 400):
-        raise ValueError('Expected text of at most 400 characters.')
-    if 'duration_ms' in payload:
-        duration = payload['duration_ms']
-        if type(duration) is not int or not 0 <= duration <= 60000:
-            raise ValueError('Expected duration_ms from 0 to 60000.')
-    return payload
+from . import ENDPOINT, validate
 
 
 def serve(commands, port, launch_id):
@@ -62,7 +46,10 @@ def serve(commands, port, launch_id):
                 size = int(self.headers.get('Content-Length', '0'))
                 if not 1 <= size <= 8192:
                     raise ValueError('Invalid request size.')
-                commands.put_nowait(validate(json.loads(self.rfile.read(size))))
+                body = self.rfile.read(size).decode('utf-8-sig')
+                commands.put_nowait(validate(json.loads(body)))
+            except UnicodeDecodeError:
+                self.respond(400, {'error': 'Send JSON encoded as UTF-8.'})
             except ValueError as exc:
                 self.respond(400, {'error': str(exc)})
             except Full:

@@ -13,6 +13,25 @@ DESCRIPTION = 'Пет Ады на рабочем столе: анимации и
 VERSION = '1.0'
 ENDPOINT = DATA_DIR / 'pet-endpoint.json'
 ANIMATIONS = ('idle', 'work', 'watch', 'click')
+DURATION_FIELDS = ('duration_ms', 'animation_duration_ms', 'text_duration_ms')
+
+
+def validate(payload):
+    if not isinstance(payload, dict) or payload.keys() - {'animation', 'text', *DURATION_FIELDS}:
+        raise ValueError('Ожидается JSON с текстом или анимацией.')
+    if not payload.keys() & {'text', 'animation'}:
+        raise ValueError('Укажи текст или анимацию.')
+    if 'animation' in payload and payload['animation'] not in ANIMATIONS:
+        raise ValueError('Выбери idle, work, watch или click.')
+    if 'text' in payload and (not isinstance(payload['text'], str) or len(payload['text']) > 400):
+        raise ValueError('Текст должен содержать не больше 400 символов.')
+    for key in DURATION_FIELDS:
+        if key in payload and (type(payload[key]) is not int or not 0 <= payload[key] <= 60000):
+            raise ValueError(f'{key}: ожидается целое число от 0 до 60000 мс.')
+    for key in ('animation', 'text'):
+        if f'{key}_duration_ms' in payload and key not in payload:
+            raise ValueError(f'Вместе с {key}_duration_ms укажи {key}.')
+    return payload
 
 
 class PetProcess:
@@ -48,9 +67,9 @@ def send(payload, launch_id=None, path='/pet'):
     if launch_id is not None and endpoint['launch_id'] != launch_id:
         raise ValueError('This process does not own the endpoint.')
     request = Request(f"http://127.0.0.1:{int(endpoint['port'])}{path}",
-                      data=json.dumps(payload, ensure_ascii=False).encode(),
+                      data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
                       headers={'Authorization': f"Bearer {endpoint['token']}",
-                               'Content-Type': 'application/json'})
+                               'Content-Type': 'application/json; charset=utf-8'})
     with build_opener(ProxyHandler({})).open(request, timeout=1) as response:
         return json.load(response)
 
@@ -67,20 +86,15 @@ def setup(ctx):
     async def stop():
         await asyncio.to_thread(process.stop)
 
-    async def show(text=None, animation=None, duration_ms=None):
+    async def show(text=None, animation=None, duration_ms=None, animation_duration_ms=None, text_duration_ms=None):
         if ctx.tools is None or not ctx.tools.is_live_owner_request():
             return 'Пет доступен владельцу в личном чате или локальном меню.'
-        payload = {key: value for key, value in {'text': text, 'animation': animation}.items() if value is not None}
-        if not payload:
-            return 'Укажи текст или анимацию.'
-        if text is not None and (not isinstance(text, str) or len(text) > 400):
-            return 'Текст должен содержать не больше 400 символов.'
-        if animation is not None and animation not in ANIMATIONS:
-            return 'Выбери idle, work, watch или click.'
-        if duration_ms is not None:
-            if type(duration_ms) is not int or not 0 <= duration_ms <= 60000:
-                return 'Длительность должна быть целым числом от 0 до 60000 мс.'
-            payload['duration_ms'] = duration_ms
+        fields = {'text': text, 'animation': animation, 'duration_ms': duration_ms,
+                  'animation_duration_ms': animation_duration_ms, 'text_duration_ms': text_duration_ms}
+        try:
+            payload = validate({key: value for key, value in fields.items() if value is not None})
+        except ValueError as exc:
+            return str(exc)
         try:
             await asyncio.to_thread(send, payload)
         except (OSError, ValueError, KeyError):
@@ -93,6 +107,7 @@ def setup(ctx):
                       'Используй только по просьбе владельца.', {
                           'text': {'type': 'string', 'maxLength': 400},
                           'animation': {'type': 'string', 'enum': list(ANIMATIONS)},
-                          'duration_ms': {'type': 'integer', 'minimum': 0, 'maximum': 60000},
+                          'animation_duration_ms': {'type': 'integer', 'minimum': 0, 'maximum': 60000},
+                          'text_duration_ms': {'type': 'integer', 'minimum': 0, 'maximum': 60000},
                       })
     ctx.register_capability('pet_show: показать текст или анимацию в окне Пета.')
