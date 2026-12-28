@@ -204,15 +204,15 @@ class PetWindow:
         self.root.after(16 if self.moving or self.animation == 'watch' else 32, self.tick)
 
 
-def run(parent_pid, launch_id):
+def run(parent_pid):
     try:
         with instance_lock(DATA_DIR / 'pet.lock'):
-            run_window(parent_pid, launch_id)
+            run_window(parent_pid)
     except InstanceRunning:
         return
 
 
-def run_window(parent_pid, launch_id):
+def run_window(parent_pid):
     kernel = ctypes.windll.kernel32
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.OpenProcess.restype = wintypes.HANDLE
@@ -229,7 +229,7 @@ def run_window(parent_pid, launch_id):
         root.withdraw()
         commands = Queue(maxsize=32)
         PetWindow(root, commands)
-        server = serve(commands, config['settings']['PET_PORT'], launch_id)
+        server = serve(commands, config['settings']['PET_PORT'])
         try:
             def watch_parent():
                 if kernel.WaitForSingleObject(parent, 0) == 258:

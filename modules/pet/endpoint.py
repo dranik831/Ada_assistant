@@ -1,7 +1,5 @@
 """Loopback-only commands; Tk consumes them from the queue on its own thread."""
-import hmac
 import json
-import secrets
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from queue import Full
 from threading import Thread
@@ -11,9 +9,7 @@ from settings_store import _write
 from . import ENDPOINT, validate
 
 
-def serve(commands, port, launch_id):
-    token = secrets.token_urlsafe(32)
-
+def serve(commands, port):
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(1)
@@ -33,10 +29,6 @@ def serve(commands, port, launch_id):
         def do_POST(self):
             if self.path not in ('/pet', '/shutdown'):
                 self.respond(404, {'error': 'Unknown endpoint.'})
-                return
-            auth = self.headers.get('Authorization', '').encode()
-            if not hmac.compare_digest(auth, f'Bearer {token}'.encode()):
-                self.respond(401, {'error': 'Invalid token.'})
                 return
             try:
                 if self.path == '/shutdown':
@@ -59,7 +51,7 @@ def serve(commands, port, launch_id):
 
     server = HTTPServer(('127.0.0.1', port), Handler)
     try:
-        _write(ENDPOINT, json.dumps({'port': server.server_port, 'token': token, 'launch_id': launch_id}))
+        _write(ENDPOINT, json.dumps({'port': server.server_port}))
     except OSError:
         server.server_close()
         raise

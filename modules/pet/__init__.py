@@ -5,7 +5,6 @@ import os
 import subprocess
 import sys
 from urllib.request import ProxyHandler, Request, build_opener
-from uuid import uuid4
 
 from settings_store import BASE_DIR, DATA_DIR, LOGS_DIR
 
@@ -45,16 +44,15 @@ class PetProcess:
             return
         args = [sys.executable]
         args += ['--ada-pet'] if getattr(sys, 'frozen', False) else ['-m', 'modules.pet']
-        self.launch_id = uuid4().hex
         with (LOGS_DIR / 'pet.log').open('ab') as log:
-            self.child = subprocess.Popen([*args, str(os.getpid()), self.launch_id], cwd=BASE_DIR,
+            self.child = subprocess.Popen([*args, str(os.getpid())], cwd=BASE_DIR,
                                           stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                           creationflags=subprocess.CREATE_NO_WINDOW)
 
     def stop(self):
         if self.child is not None and self.child.poll() is None:
             try:
-                send({}, self.launch_id, '/shutdown')
+                send({}, '/shutdown')
                 self.child.wait(timeout=2)
             except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
                 self.child.terminate()
@@ -62,14 +60,11 @@ class PetProcess:
         self.child = None
 
 
-def send(payload, launch_id=None, path='/pet'):
+def send(payload, path='/pet'):
     endpoint = json.loads(ENDPOINT.read_text('utf-8'))
-    if launch_id is not None and endpoint['launch_id'] != launch_id:
-        raise ValueError('This process does not own the endpoint.')
     request = Request(f"http://127.0.0.1:{int(endpoint['port'])}{path}",
                       data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-                      headers={'Authorization': f"Bearer {endpoint['token']}",
-                               'Content-Type': 'application/json; charset=utf-8'})
+                      headers={'Content-Type': 'application/json; charset=utf-8'})
     with build_opener(ProxyHandler({})).open(request, timeout=1) as response:
         return json.load(response)
 

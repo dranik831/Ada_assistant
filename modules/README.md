@@ -172,14 +172,14 @@ if not ctx.tools._pc_allowed():
 
 Включите `pet` во вкладке **Модули**. Лаунчер сразу откроет окно Пета; при запуске Ады отдельно оно откроется после её запуска. Окно Ады поверх рабочего стола остаётся видимым, когда лаунчер свёрнут в трей. Левый клик вызывает короткую реакцию, перетаскивание плавно подтягивает точку `DRAG_ANCHOR` к курсору. Для будущей анимации перетаскивания добавьте `modules/pet/assets/drag.gif`.
 
-Локальный API принимает `POST /pet` на `127.0.0.1`. Порт и токен текущего экземпляра находятся в `data/pet-endpoint.json`. Параметр `PET_PORT` в конфиге задаёт фиксированный порт; `0` выбирает свободный. Новый порт применяется при следующем запуске окна. Пример PowerShell из папки Ады:
+Локальный API принимает `POST /pet` только на `127.0.0.1`, без API-ключа. Текущий порт находится в `data/pet-endpoint.json`. Параметр `PET_PORT` в конфиге задаёт фиксированный порт; `0` выбирает свободный. JSON-файл создаётся при запуске окна и удаляется при его закрытии. Новый порт применяется при следующем запуске окна. Пример PowerShell из папки Ады:
 
 ```powershell
 $pet = Get-Content data/pet-endpoint.json -Raw | ConvertFrom-Json
 $json = @{ animation = 'work'; text = 'Сейчас посмотрю'; animation_duration_ms = 2500; text_duration_ms = 5000 } |
   ConvertTo-Json -Compress
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$($pet.port)/pet" `
-  -Headers @{ Authorization = "Bearer $($pet.token)" } -ContentType 'application/json; charset=utf-8' `
+  -ContentType 'application/json; charset=utf-8' `
   -Body ([System.Text.Encoding]::UTF8.GetBytes($json))
 ```
 

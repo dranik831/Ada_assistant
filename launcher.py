@@ -824,10 +824,10 @@ def main():
 
 
 if __name__ == '__main__':
-    if getattr(sys, 'frozen', False) and len(sys.argv) == 4 and sys.argv[1] == '--ada-pet':
+    if getattr(sys, 'frozen', False) and len(sys.argv) == 3 and sys.argv[1] == '--ada-pet':
         from modules.pet.desktop import run
 
-        run(int(sys.argv[2]), sys.argv[3])
+        run(int(sys.argv[2]))
     elif getattr(sys, 'frozen', False) and sys.argv[1:] == ['--ada-worker']:
         import traceback
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
