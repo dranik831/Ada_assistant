@@ -12,6 +12,7 @@ __pycache__/
 .env
 /config/config.json
 /config/launcher.json
+/config/pet.json
 /config/persona_local.txt
 /config/personality.json
 /config/.ada-tmp-*

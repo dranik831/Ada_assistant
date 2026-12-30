@@ -15,14 +15,12 @@ from settings_store import DATA_DIR, refresh
 
 from . import ENDPOINT
 from .endpoint import serve
+from .preferences import load
 
 ASSETS = Path(__file__).with_name('assets')
 TRANSPARENT = '#ff00fe'
 WIDTH, HEIGHT = 342, 360
 SEAT_Y = 169
-# Cursor anchor during float.gif, in pixels from the window's top-left corner.
-DRAG_ANCHOR_X = 171
-DRAG_ANCHOR_Y = 185
 WATCH_ORIGIN = (WIDTH // 2, 61)
 PANEL_COLOR = '#141316'
 
@@ -41,9 +39,13 @@ class PetWindow:
         self.press = None
         self.dragging = False
         self.moving = False
-        self.clips = {name: self.load_clip(name) for name in ('idle', 'work', 'blink', 'float')}
-        self.clips['click'] = self.clips['blink']
-        self.watch_frames = self.load_watch_frames()
+        layout = load()
+        self.drag_anchor = (layout['anchor_x'], layout['anchor_y'])
+        self.clips = {name: self.load_clip(name, layout[name]) for name in ('idle', 'work', 'blink', 'float')}
+        self.clips['click'] = (self.clips['blink'] if layout['click'] == layout['blink']
+                               else self.load_clip('blink', layout['click']))
+        self.watch_frames = self.load_watch_frames(layout['watch'])
+        self.watch_origin_y = round(WATCH_ORIGIN[1] * next(iter(self.watch_frames.values())).height() / (SEAT_Y - 1))
         self.animation = 'idle'
         self.animation_until = None
         self.text_until = None
@@ -76,31 +78,38 @@ class PetWindow:
         self.tick()
 
     @staticmethod
-    def load_clip(name):
+    def load_clip(name, height):
         with Image.open(ASSETS / f'{name}.gif') as clip:
             return [(ImageTk.PhotoImage(frame),
                      max(.03, source.info.get('duration', 100) / 1000))
                     for source in ImageSequence.Iterator(clip)
-                    for frame in (PetWindow.fit_frame(source.convert('RGBA'), 330, 330),)]
+                     for frame in (PetWindow.prepare_frame(source.convert('RGBA'), height),)]
 
     @staticmethod
-    def load_watch_frames():
+    def load_watch_frames(height):
         frames = {}
         for path in (ASSETS / 'watch').glob('*.png'):
             angle = int(path.stem)
             with Image.open(path) as source:
                 frame = source.convert('RGBA')
             # Keep the common margins so switching angles does not shift the sprite.
-            frame = PetWindow.fit_frame(frame.crop((0, 24, frame.width, 361)), 176, SEAT_Y - 1)
+            frame = PetWindow.prepare_frame(frame.crop((0, 24, frame.width, 361)), height)
             frames[angle] = ImageTk.PhotoImage(frame)
         return frames
 
     @staticmethod
-    def fit_frame(frame, max_width, max_height):
-        if frame.width <= max_width and frame.height <= max_height:
-            return frame
-        scale = min(max_width / frame.width, max_height / frame.height)
-        return frame.resize((round(frame.width * scale), round(frame.height * scale)), Image.Resampling.LANCZOS)
+    def prepare_frame(frame, height):
+        scale = min(330 / frame.width, height / frame.height)
+        size = (max(1, round(frame.width * scale)), max(1, round(frame.height * scale)))
+        if size != frame.size:
+            frame = frame.resize(size, Image.Resampling.LANCZOS)
+        # Win32 color-key transparency cannot represent partially transparent pixels.
+        # Avoid blending sprite edges with the canvas key color before Tk paints them.
+        alpha = frame.getchannel('A')
+        histogram = alpha.histogram()
+        if histogram[0] + histogram[255] != frame.width * frame.height:
+            frame.putalpha(alpha.point(lambda value: 255 if value >= 128 else 0))
+        return frame
 
     def on_press(self, event):
         self.press = (event.x_root, event.y_root)
@@ -114,7 +123,7 @@ class PetWindow:
             self.select('float')
         if self.dragging:
             self.moving = True
-            self.target = (event.x_root - DRAG_ANCHOR_X, event.y_root - DRAG_ANCHOR_Y)
+            self.target = (event.x_root - self.drag_anchor[0], event.y_root - self.drag_anchor[1])
 
     def on_release(self, event):
         if self.press is None:
@@ -166,7 +175,7 @@ class PetWindow:
     def watch_frame(self):
         px, py = self.root.winfo_pointerxy()
         x, y = self.last_position
-        dx, dy = px - x - WATCH_ORIGIN[0], py - y - WATCH_ORIGIN[1]
+        dx, dy = px - x - WATCH_ORIGIN[0], py - y - self.watch_origin_y
         angle = math.degrees(math.atan2(dx, -dy)) % 360 if dx or dy else 0
         nearest = min(self.watch_frames, key=lambda frame_angle: abs((frame_angle - angle + 180) % 360 - 180))
         return self.watch_frames[nearest]
@@ -199,7 +208,7 @@ class PetWindow:
         if self.moving:
             if self.dragging:
                 px, py = self.root.winfo_pointerxy()
-                self.target = (px - DRAG_ANCHOR_X, py - DRAG_ANCHOR_Y)
+                self.target = (px - self.drag_anchor[0], py - self.drag_anchor[1])
             self.position = tuple(goal if abs(goal - current) < .6 else current + (goal - current) * .25
                                   for current, goal in zip(self.position, self.target))
             self.moving = self.dragging or self.position != self.target

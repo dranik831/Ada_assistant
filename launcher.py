@@ -48,9 +48,11 @@ class Launcher:
             self.language = prefs.get('language', 'ru')
             self.theme = prefs.get('theme', 'dark')
             self.auto_start = prefs.get('auto_start') is True
+            self.developer_mode = prefs.get('developer_mode') is True
         except (OSError, ValueError, AttributeError):
             self.language, self.theme = 'ru', 'dark'
             self.auto_start = False
+            self.developer_mode = False
         self.catalog = {}
         self.store_window = None
         self.tasks = queue.Queue()
@@ -84,7 +86,7 @@ class Launcher:
         return en if self.language == 'en' else ru
 
     def sync_pet(self):
-        if self.config['modules'].get('pet') and (MODULES_DIR / 'pet' / '__init__.py').is_file():
+        if self.pet_enabled():
             if self.pet is None:
                 from modules.pet import PetProcess
 
@@ -92,6 +94,15 @@ class Launcher:
             self.pet.start()
         elif self.pet is not None:
             self.pet.stop()
+
+    def pet_enabled(self):
+        return (sys.platform == 'win32' and self.config['modules'].get('pet')
+                and (MODULES_DIR / 'pet' / '__init__.py').is_file())
+
+    def restart_pet(self):
+        if self.pet is not None:
+            self.pet.stop()
+        self.sync_pet()
 
     def worker(self):
         async def loop():
@@ -132,6 +143,7 @@ class Launcher:
         for child in self.root.winfo_children():
             child.destroy()
         self.scroll_canvases = {}
+        self.pet_fields = {}
         # Dranik Studio's CSS palette, with local system fonts for offline use.
         self.bg, self.surface, self.fg, self.muted, self.line = (
             ('#16161c', '#1e1e26', '#f1f0ec', '#a0a0ab', '#2b2b35') if dark else
@@ -171,7 +183,9 @@ class Launcher:
                  (self.tr('Конфиг', 'Configuration'), self.config_page),
                  ('.env', self.env_page), (self.tr('Логи', 'Logs'), self.logs_page),
                  (self.tr('Модули', 'Modules'), self.modules_page),
-                 (self.tr('Настройки', 'Settings'), self.preferences_page))
+                  (self.tr('Настройки', 'Settings'), self.preferences_page))
+        if self.developer_mode:
+            pages += ((self.tr('Для разработчика', 'Developer'), self.developer_page),)
         self.tab_names = [title for title, _ in pages]
         for title, build in pages:
             page = ctk.CTkFrame(self.tabs.add(title), fg_color='transparent')
@@ -272,15 +286,73 @@ class Launcher:
 
             update_startup_label()
             self.button(panel, '', lambda: self.perform(toggle_startup), textvariable=startup_label).pack(anchor='w')
+        mode = tk.BooleanVar(value=self.developer_mode)
+
+        def toggle_developer_mode():
+            desired = mode.get()
+            if self.confirm_discard():
+                self.save_preferences(self.theme, self.language, self.auto_start, developer_mode=desired)
+                self.developer_mode = desired
+                self.build(self.tab_names.index(self.tabs.get()))
+            else:
+                mode.set(self.developer_mode)
+
+        self.switch(panel, mode, self.tr('Режим разработчика', 'Developer mode'),
+                    lambda: self.perform(toggle_developer_mode)).pack(anchor='w', pady=(16, 0))
         links = ctk.CTkFrame(panel, fg_color='transparent')
         links.pack(fill='x', pady=(16, 8))
         for label, url in LINKS.items():
             self.button(links, label, lambda url=url: webbrowser.open(url)).pack(side='left', padx=3)
         self.button(panel, self.tr('Выйти из приложения', 'Exit application'), self.close).pack(anchor='w', pady=(8, 4))
 
-    @staticmethod
-    def save_preferences(theme, language, auto_start):
-        _write(PREFERENCES, json.dumps({'theme': theme, 'language': language, 'auto_start': auto_start}, indent=2) + '\n')
+    def save_preferences(self, theme, language, auto_start, *, developer_mode=None):
+        prefs = {'theme': theme, 'language': language, 'auto_start': auto_start,
+                 'developer_mode': self.developer_mode if developer_mode is None else developer_mode}
+        _write(PREFERENCES, json.dumps(prefs, indent=2) + '\n')
+
+    def developer_page(self, page):
+        tabs = ctk.CTkTabview(page, fg_color=self.bg)
+        tabs.pack(fill='both', expand=True)
+        modules = tabs.add(self.tr('Модули', 'Modules'))
+        app = tabs.add(self.tr('Приложение', 'Application'))
+        self.button(app, self.tr('Папка настроек', 'Settings folder'),
+                    lambda: self.perform(lambda: webbrowser.open(CONFIG_DIR.as_uri()))).pack(anchor='w', pady=6)
+        self.button(app, self.tr('Папка журналов', 'Logs folder'),
+                    lambda: self.perform(lambda: webbrowser.open(LOGS_DIR.as_uri()))).pack(anchor='w', pady=6)
+        if (MODULES_DIR / 'pet' / '__init__.py').is_file():
+            module_tabs = ctk.CTkTabview(modules, fg_color=self.bg)
+            module_tabs.pack(fill='both', expand=True)
+            self.pet_preferences_page(module_tabs.add('pet'))
+
+    def pet_preferences_page(self, page):
+        from modules.pet import preferences
+
+        panel = self.scroller(page)
+        values = preferences.load()
+        labels = {'anchor_x': self.tr('Точка привязки X, px', 'Drag anchor X, px'),
+                  'anchor_y': self.tr('Точка привязки Y, px', 'Drag anchor Y, px')}
+        panel.columnconfigure(1, weight=1)
+        for row, (key, value) in enumerate(values.items()):
+            label = labels.get(key, self.tr(f'{key}: высота, px', f'{key}: height, px'))
+            self.label(panel, label).grid(row=row, column=0, sticky='w', padx=(0, 16), pady=3)
+            field = tk.StringVar(value=value)
+            self.pet_fields[key] = (field, field.get())
+            self.entry(panel, field).grid(row=row, column=1, sticky='w', pady=3)
+
+        def save():
+            changes = {}
+            for key, (field, _) in self.pet_fields.items():
+                try:
+                    changes[key] = int(field.get())
+                except ValueError:
+                    raise ValueError(f'{key}: ' + self.tr('введите целое число', 'enter an integer')) from None
+            preferences.save(changes)
+            self.pet_fields = {key: (field, field.get()) for key, (field, _) in self.pet_fields.items()}
+            self.status.set(self.tr('Настройки Пэта сохранены. Применятся после его перезапуска.',
+                                    'Pet settings saved. They apply after restarting the pet.'))
+
+        self.button(panel, self.tr('Сохранить', 'Save'), lambda: self.perform(save), primary=True).grid(
+            row=len(values), column=0, sticky='w', pady=(12, 0))
 
     def hide_window(self):
         self.root.withdraw()
@@ -293,7 +365,7 @@ class Launcher:
             self.root.lift()
             self.root.focus_force()
         elif action == 'exit':
-            if self.root.state() == 'withdrawn' and (self.config_dirty() or self.env_dirty()):
+            if self.root.state() == 'withdrawn' and (self.config_dirty() or self.env_dirty() or self.pet_dirty()):
                 self.tray_action('show')
             self.close()
         elif self.process_buttons[action].cget('state') == 'normal':
@@ -317,6 +389,11 @@ class Launcher:
                                  primary=action == 'start')
             button.pack(side='left', padx=(0, 8))
             self.process_buttons[action] = button
+        self.pet_restart_button = None
+        if self.developer_mode:
+            self.pet_restart_button = self.button(buttons, self.tr('Рестарт Пэта', 'Restart pet'),
+                                                  lambda: self.perform(self.restart_pet))
+            self.pet_restart_button.pack(side='left', padx=(0, 8))
         self.render_state()
 
     def process_action(self, action):
@@ -335,6 +412,8 @@ class Launcher:
                   'restart': ('ready', 'starting', 'retry', 'failed')}
         for action, button in self.process_buttons.items():
             button.configure(state='normal' if not self.busy and self.state in states[action] else 'disabled')
+        if self.pet_restart_button is not None:
+            self.pet_restart_button.configure(state='normal' if self.pet_enabled() and not self.closing else 'disabled')
 
     def scroller(self, page):
         frame = ctk.CTkFrame(page, fg_color='transparent')
@@ -714,7 +793,10 @@ class Launcher:
         return messagebox.askyesno('Ada Desktop', self.tr('Сбросить несохранённые изменения?', 'Discard unsaved changes?'), parent=self.root)
 
     def confirm_discard(self):
-        return not (self.env_dirty() or self.config_dirty()) or self.discard()
+        return not (self.env_dirty() or self.config_dirty() or self.pet_dirty()) or self.discard()
+
+    def pet_dirty(self):
+        return any(field.get() != original for field, original in self.pet_fields.values())
 
     def saved(self):
         self.status.set(self.tr('Сохранено. Настройки процесса вступят в силу после перезапуска.',
