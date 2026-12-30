@@ -12,7 +12,7 @@ from settings_store import BASE_DIR, DATA_DIR, LOGS_DIR
 DESCRIPTION = 'Пет Ады на рабочем столе: анимации и текст'
 VERSION = '1.1'
 ENDPOINT = DATA_DIR / 'pet-endpoint.json'
-ANIMATIONS = ('idle', 'work', 'watch', 'click')
+ANIMATIONS = ('idle', 'work', 'watch', 'blink', 'float', 'click')
 DURATION_FIELDS = ('duration_ms', 'animation_duration_ms', 'text_duration_ms')
 
 

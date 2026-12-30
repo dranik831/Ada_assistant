@@ -20,7 +20,9 @@ ASSETS = Path(__file__).with_name('assets')
 TRANSPARENT = '#ff00fe'
 WIDTH, HEIGHT = 342, 360
 SEAT_Y = 169
-DRAG_ANCHOR = (WIDTH // 2, 80)
+# Point in the overlay that follows the cursor during float.gif. Adjust this
+# when the desired hand/body position changes in the drag animation.
+DRAG_ANCHOR = (WIDTH // 2, 185)
 WATCH_ORIGIN = (WIDTH // 2, 61)
 # The first two source frames blink; use only the open-eye poses for tracking.
 WATCH_DOWN, WATCH_SIDE, WATCH_UP = 2, 5, 7
@@ -41,11 +43,8 @@ class PetWindow:
         self.press = None
         self.dragging = False
         self.moving = False
-        self.clips = {name: self.load_clip(name) for name in ('idle', 'work', 'watch')}
-        self.clips['click'] = [(frame, mirror, min(delay, .095))
-                               for frame, mirror, delay in self.clips['idle']]
-        # Replace this alias with a dedicated drag.gif when its frames are ready.
-        self.clips['drag'] = self.load_clip('drag') if (ASSETS / 'drag.gif').is_file() else self.clips['idle']
+        self.clips = {name: self.load_clip(name) for name in ('idle', 'work', 'watch', 'blink', 'float')}
+        self.clips['click'] = self.clips['blink']
         self.animation = 'idle'
         self.animation_until = None
         self.text_until = None
@@ -80,9 +79,17 @@ class PetWindow:
     @staticmethod
     def load_clip(name):
         with Image.open(ASSETS / f'{name}.gif') as clip:
-            return [(ImageTk.PhotoImage(rgba), ImageTk.PhotoImage(ImageOps.mirror(rgba)),
+            return [(ImageTk.PhotoImage(frame), ImageTk.PhotoImage(ImageOps.mirror(frame)),
                      max(.03, frame.info.get('duration', 100) / 1000))
-                    for frame in ImageSequence.Iterator(clip) for rgba in (frame.convert('RGBA'),)]
+                    for source in ImageSequence.Iterator(clip)
+                    for frame in (PetWindow.fit_frame(source.convert('RGBA'), 330, 330),)]
+
+    @staticmethod
+    def fit_frame(frame, max_width, max_height):
+        if frame.width <= max_width and frame.height <= max_height:
+            return frame
+        scale = min(max_width / frame.width, max_height / frame.height)
+        return frame.resize((round(frame.width * scale), round(frame.height * scale)), Image.Resampling.LANCZOS)
 
     def on_press(self, event):
         self.press = (event.x_root, event.y_root)
@@ -93,7 +100,7 @@ class PetWindow:
             return
         if not self.dragging and max(abs(event.x_root - self.press[0]), abs(event.y_root - self.press[1])) >= 5:
             self.dragging = True
-            self.select('drag')
+            self.select('float')
         if self.dragging:
             self.moving = True
             self.target = (event.x_root - DRAG_ANCHOR[0], event.y_root - DRAG_ANCHOR[1])
@@ -108,7 +115,7 @@ class PetWindow:
             self.dragging = False
             self.select('idle')
         else:
-            self.select('click', .62)
+            self.select('blink', .62)
 
     def select(self, name, seconds=None):
         now = time.monotonic()
@@ -169,7 +176,7 @@ class PetWindow:
             shared_duration = command.get('duration_ms')
             if 'animation' in command and not self.dragging:
                 duration = command.get('animation_duration_ms', shared_duration)
-                default = {'click': .62, 'watch': 5}.get(command['animation'])
+                default = {'click': .62, 'blink': .62, 'watch': 5}.get(command['animation'])
                 self.select(command['animation'], duration / 1000 if duration is not None else default)
             if 'text' in command:
                 duration = command.get('text_duration_ms', shared_duration)
