@@ -330,7 +330,8 @@ class Launcher:
         panel = self.scroller(page)
         values = preferences.load()
         labels = {'anchor_x': self.tr('Точка привязки X, px', 'Drag anchor X, px'),
-                  'anchor_y': self.tr('Точка привязки Y, px', 'Drag anchor Y, px')}
+                  'anchor_y': self.tr('Точка привязки Y, px', 'Drag anchor Y, px'),
+                  'panel_offset_y': self.tr('Смещение полоски по Y, px', 'Text panel Y offset, px')}
         panel.columnconfigure(1, weight=1)
         for row, (key, value) in enumerate(values.items()):
             label = labels.get(key, self.tr(f'{key}: высота, px', f'{key}: height, px'))

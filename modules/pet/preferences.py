@@ -5,8 +5,9 @@ from settings_store import CONFIG_DIR, _write
 
 PATH = CONFIG_DIR / 'pet.json'
 SPRITE_HEIGHTS = {'idle': 170, 'work': 330, 'watch': 168, 'blink': 330, 'float': 330, 'click': 330}
-DEFAULTS = {'anchor_x': 171, 'anchor_y': 185, **SPRITE_HEIGHTS}
+DEFAULTS = {'anchor_x': 171, 'anchor_y': 185, 'panel_offset_y': 0, **SPRITE_HEIGHTS}
 LIMITS = {'anchor_x': (0, 341), 'anchor_y': (0, 359),
+          'panel_offset_y': (-169, 190),
           **dict.fromkeys(SPRITE_HEIGHTS, (16, 330))}
 
 

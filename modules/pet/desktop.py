@@ -28,18 +28,20 @@ PANEL_COLOR = '#141316'
 class PetWindow:
     def __init__(self, root, commands):
         self.root, self.commands = root, commands
+        layout = load()
+        self.panel_y = SEAT_Y + layout['panel_offset_y']
+        self.window_height = HEIGHT + max(0, layout['panel_offset_y'])
         root.title('Ada Pet')
         root.overrideredirect(True)
         root.wm_attributes('-topmost', True, '-transparentcolor', TRANSPARENT, '-toolwindow', True)
         x = max(0, root.winfo_screenwidth() - WIDTH - 28)
-        y = max(0, root.winfo_screenheight() - HEIGHT - 56)
-        root.geometry(f'{WIDTH}x{HEIGHT}+{x}+{y}')
+        y = max(0, root.winfo_screenheight() - self.window_height - 56)
+        root.geometry(f'{WIDTH}x{self.window_height}+{x}+{y}')
         self.position = (float(x), float(y))
         self.target = self.position
         self.press = None
         self.dragging = False
         self.moving = False
-        layout = load()
         self.drag_anchor = (layout['anchor_x'], layout['anchor_y'])
         self.clips = {name: self.load_clip(name, layout[name]) for name in ('idle', 'work', 'blink', 'float')}
         self.clips['click'] = (self.clips['blink'] if layout['click'] == layout['blink']
@@ -57,10 +59,10 @@ class PetWindow:
         self.width = 104.0
         self.text = ''
         self.expanded_height = 9
-        self.canvas = tk.Canvas(root, width=WIDTH, height=HEIGHT, bg=TRANSPARENT, highlightthickness=0)
+        self.canvas = tk.Canvas(root, width=WIDTH, height=self.window_height, bg=TRANSPARENT, highlightthickness=0)
         self.canvas.pack()
         self.panel = self.canvas.create_polygon(0, 0, 0, 0, smooth=True, fill=PANEL_COLOR)
-        self.caption = self.canvas.create_text(20, SEAT_Y + 14, anchor='nw', width=WIDTH - 40,
+        self.caption = self.canvas.create_text(20, self.panel_y + 14, anchor='nw', width=WIDTH - 40,
                                                font=('Segoe UI', 11), fill='#f5f1ed', state='hidden')
         self.sprite = self.canvas.create_image(WIDTH // 2, 0, anchor='n', tags=('pet',))
         self.canvas.tag_bind('pet', '<ButtonPress-1>', self.on_press)
@@ -154,7 +156,7 @@ class PetWindow:
         self.canvas.itemconfigure(self.caption, state='normal' if self.text and
                                   abs(self.height - target_height) < 3 and abs(self.width - target_width) < 6 else 'hidden')
         left, right = (WIDTH - self.width) / 2, (WIDTH + self.width) / 2
-        top, bottom = SEAT_Y, SEAT_Y + self.height
+        top, bottom = self.panel_y, self.panel_y + self.height
         r = min(13, self.height / 2)
         self.canvas.coords(self.panel, left+r, top, right-r, top, right, top, right, top+r,
                            right, bottom-r, right, bottom, right-r, bottom, left+r, bottom,
@@ -168,8 +170,8 @@ class PetWindow:
         for size in range(11, 5, -1):
             self.canvas.itemconfigure(self.caption, font=('Segoe UI', size))
             bounds = self.canvas.bbox(self.caption)
-            self.expanded_height = bounds[3] - SEAT_Y + 14
-            if self.expanded_height <= HEIGHT - SEAT_Y - 4:
+            self.expanded_height = bounds[3] - self.panel_y + 14
+            if self.expanded_height <= self.window_height - self.panel_y - 4:
                 break
 
     def watch_frame(self):

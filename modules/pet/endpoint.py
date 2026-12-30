@@ -79,7 +79,15 @@ def serve(commands, port):
             self.respond(405, {'error': 'Use GET /ada with URL parameters.'})
 
         def do_GET(self):
-            path = urlsplit(self.path)
+            try:
+                # BaseHTTPRequestHandler decodes the request line as Latin-1.
+                path = urlsplit(self.path.encode('latin-1').decode('utf-8'))
+            except UnicodeError:
+                self.respond(400, {'error': 'URL must be UTF-8 encoded.'})
+                return
+            except ValueError:
+                self.respond(400, {'error': 'Invalid URL.'})
+                return
             if path.path == '/shutdown':
                 commands.put_nowait(None)
                 self.respond(202, {'ok': True})
