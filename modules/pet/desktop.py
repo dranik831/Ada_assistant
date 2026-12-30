@@ -8,7 +8,7 @@ from ctypes import wintypes
 from pathlib import Path
 from queue import Empty, Queue
 
-from PIL import Image, ImageOps, ImageSequence, ImageTk
+from PIL import Image, ImageSequence, ImageTk
 
 from process_lock import InstanceRunning, instance_lock
 from settings_store import DATA_DIR, refresh
@@ -24,8 +24,6 @@ SEAT_Y = 169
 # when the desired hand/body position changes in the drag animation.
 DRAG_ANCHOR = (WIDTH // 2, 185)
 WATCH_ORIGIN = (WIDTH // 2, 61)
-# The first two source frames blink; use only the open-eye poses for tracking.
-WATCH_DOWN, WATCH_SIDE, WATCH_UP = 2, 5, 7
 PANEL_COLOR = '#141316'
 
 
@@ -43,8 +41,9 @@ class PetWindow:
         self.press = None
         self.dragging = False
         self.moving = False
-        self.clips = {name: self.load_clip(name) for name in ('idle', 'work', 'watch', 'blink', 'float')}
+        self.clips = {name: self.load_clip(name) for name in ('idle', 'work', 'blink', 'float')}
         self.clips['click'] = self.clips['blink']
+        self.watch_frames = self.load_watch_frames()
         self.animation = 'idle'
         self.animation_until = None
         self.text_until = None
@@ -79,10 +78,22 @@ class PetWindow:
     @staticmethod
     def load_clip(name):
         with Image.open(ASSETS / f'{name}.gif') as clip:
-            return [(ImageTk.PhotoImage(frame), ImageTk.PhotoImage(ImageOps.mirror(frame)),
-                     max(.03, frame.info.get('duration', 100) / 1000))
+            return [(ImageTk.PhotoImage(frame),
+                     max(.03, source.info.get('duration', 100) / 1000))
                     for source in ImageSequence.Iterator(clip)
                     for frame in (PetWindow.fit_frame(source.convert('RGBA'), 330, 330),)]
+
+    @staticmethod
+    def load_watch_frames():
+        frames = {}
+        for path in (ASSETS / 'watch').glob('*.png'):
+            angle = int(path.stem)
+            with Image.open(path) as source:
+                frame = source.convert('RGBA')
+            # Keep the common margins so switching angles does not shift the sprite.
+            frame = PetWindow.fit_frame(frame.crop((0, 24, frame.width, 361)), 176, SEAT_Y - 1)
+            frames[angle] = ImageTk.PhotoImage(frame)
+        return frames
 
     @staticmethod
     def fit_frame(frame, max_width, max_height):
@@ -156,12 +167,9 @@ class PetWindow:
         px, py = self.root.winfo_pointerxy()
         x, y = self.last_position
         dx, dy = px - x - WATCH_ORIGIN[0], py - y - WATCH_ORIGIN[1]
-        clip = self.clips['watch']
-        # Original poses look down, then left, then up-left. Mirror for the right side.
-        angle = math.atan2(-dy, abs(dx)) / (math.pi / 2)
-        steps = WATCH_UP - WATCH_SIDE if angle > 0 else WATCH_SIDE - WATCH_DOWN
-        index = round(WATCH_SIDE + angle * steps)
-        return clip[index][dx > 0]
+        angle = math.degrees(math.atan2(dx, -dy)) % 360 if dx or dy else 0
+        nearest = min(self.watch_frames, key=lambda frame_angle: abs((frame_angle - angle + 180) % 360 - 180))
+        return self.watch_frames[nearest]
 
     def tick(self):
         now = time.monotonic()
@@ -203,7 +211,7 @@ class PetWindow:
             self.canvas.itemconfigure(self.sprite, image=self.watch_frame())
         elif now >= self.next_frame:
             clip = self.clips[self.animation]
-            frame, _, delay = clip[self.frame]
+            frame, delay = clip[self.frame]
             self.canvas.itemconfigure(self.sprite, image=frame)
             self.next_frame = now + delay
             self.frame = (self.frame + 1) % len(clip)
