@@ -20,9 +20,9 @@ ASSETS = Path(__file__).with_name('assets')
 TRANSPARENT = '#ff00fe'
 WIDTH, HEIGHT = 342, 360
 SEAT_Y = 169
-# Point in the overlay that follows the cursor during float.gif. Adjust this
-# when the desired hand/body position changes in the drag animation.
-DRAG_ANCHOR = (WIDTH // 2, 185)
+# Cursor anchor during float.gif, in pixels from the window's top-left corner.
+DRAG_ANCHOR_X = 171
+DRAG_ANCHOR_Y = 185
 WATCH_ORIGIN = (WIDTH // 2, 61)
 PANEL_COLOR = '#141316'
 
@@ -114,7 +114,7 @@ class PetWindow:
             self.select('float')
         if self.dragging:
             self.moving = True
-            self.target = (event.x_root - DRAG_ANCHOR[0], event.y_root - DRAG_ANCHOR[1])
+            self.target = (event.x_root - DRAG_ANCHOR_X, event.y_root - DRAG_ANCHOR_Y)
 
     def on_release(self, event):
         if self.press is None:
@@ -199,7 +199,7 @@ class PetWindow:
         if self.moving:
             if self.dragging:
                 px, py = self.root.winfo_pointerxy()
-                self.target = (px - DRAG_ANCHOR[0], py - DRAG_ANCHOR[1])
+                self.target = (px - DRAG_ANCHOR_X, py - DRAG_ANCHOR_Y)
             self.position = tuple(goal if abs(goal - current) < .6 else current + (goal - current) * .25
                                   for current, goal in zip(self.position, self.target))
             self.moving = self.dragging or self.position != self.target
